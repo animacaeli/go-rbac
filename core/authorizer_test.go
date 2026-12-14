@@ -458,7 +458,6 @@ func (s *AuthorizationServiceSuite) TestCacheError_FallsBackToDBWithoutWriteBack
 	s.authzRepo.On("HasBuiltinSuperAdminRole", mock.Anything, sid).Return(false, nil)
 	s.authzRepo.On("EffectiveRolePermissions", mock.Anything, sid).Return([]string{"user:list"}, nil)
 	s.authzRepo.On("EffectiveGrantPermissions", mock.Anything, sid, mock.AnythingOfType("time.Time")).Return(nil, nil)
-	s.authzRepo.On("NearestGrantExpiry", mock.Anything, sid, mock.AnythingOfType("time.Time")).Return(nil, nil)
 
 	ok, err := sut.HasPermission(s.ctx, subject1, "user:list")
 	s.Require().NoError(err)
@@ -536,7 +535,6 @@ func (s *AuthorizationServiceSuite) TestSimpleMode_SkipsCounterProtocol() {
 	s.authzRepo.On("HasBuiltinSuperAdminRole", mock.Anything, "10001").Return(false, nil)
 	s.authzRepo.On("EffectiveRolePermissions", mock.Anything, "10001").Return([]string{"user:list"}, nil)
 	s.authzRepo.On("EffectiveGrantPermissions", mock.Anything, "10001", mock.AnythingOfType("time.Time")).Return(nil, nil)
-	s.authzRepo.On("NearestGrantExpiry", mock.Anything, "10001", mock.AnythingOfType("time.Time")).Return(nil, nil)
 
 	ok, err := sut.HasPermission(s.ctx, subject1, "user:list")
 	s.Require().NoError(err)

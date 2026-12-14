@@ -110,7 +110,7 @@ func (s *IntegrationSuite) loadPermIDs() map[string]uint64 {
 
 func (s *IntegrationSuite) resetSchema() {
 	tables := []string{
-		"schema_migrations",
+		"schema_migrations", "rbac_outbox",
 		"rbac_audit_logs", "rbac_menu_permissions", "rbac_menus", "rbac_role_data_scopes",
 		"rbac_user_grants", "rbac_role_permissions", "rbac_user_roles",
 		"rbac_permissions", "rbac_roles", "rbac_counters",
@@ -128,9 +128,9 @@ func (s *IntegrationSuite) TestMigrate_IdempotentRerun() {
 	s.Require().NoError(err)
 	var count int64
 	s.Require().NoError(s.db.Table("schema_migrations").Count(&count).Error)
-	// Core 0001–0004 + audit/menu/datascope 各 0001（template 无迁移）；
+	// Core 0001–0004 + audit 0001–0002 + menu/datascope 各 0001（template 无迁移）；
 	// 同一版本只记录一次。
-	s.Equal(int64(7), count, "重跑不产生新的版本记录")
+	s.Equal(int64(8), count, "重跑不产生新的版本记录")
 }
 
 func (s *IntegrationSuite) TestSyncPermissions_IdempotentRerun() {

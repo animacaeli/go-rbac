@@ -51,7 +51,7 @@ func (r *Repos) writer(ctx context.Context) (*gorm.DB, string, error) {
 	if !ok {
 		return nil, "", errScopeMissing
 	}
-	return r.db.WithContext(ctx), tenantID, nil
+	return repository.Writer(ctx, r.db), tenantID, nil
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }
@@ -85,9 +85,6 @@ func epochKeyFor(tenant string) string {
 	}
 	return strings.ToLower(tenant) + ":epoch"
 }
-
-// runWithDeadlockRetry：共享实现（internal/repository.DeadlockRetry）。
-var runWithDeadlockRetry = repository.DeadlockRetry
 
 // ---- RoleRepo ----
 
@@ -353,31 +350,10 @@ func (x userRoleRepo) AssignRoleToSubjects(ctx context.Context, roleID uint64, s
 	if err != nil {
 		return err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := gormrepo.LockRoles(tx, []uint64{roleID}, &t); err != nil {
-			return err
-		}
-
-		seen := make(map[string]struct{}, len(subjectIDs))
-		for _, sid := range subjectIDs {
-			if _, dup := seen[sid]; dup {
-				continue
-			}
-			seen[sid] = struct{}{}
-			res := tx.Exec(
-				"INSERT IGNORE INTO rbac_user_roles (tenant_id, subject_id, role_id, created_at) VALUES (?, ?, ?, ?)",
-				t, sid, roleID, nowUTC(),
-			)
-			if res.Error != nil {
-				return res.Error
-			}
-			if res.RowsAffected > 0 {
-				if err := gormrepo.BumpCounterTx(tx, scopeKey(t, sid)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+	return repository.RetryWrite(ctx, func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			return gormrepo.AssignSubjectsTx(ctx, tx, roleID, subjectIDs, &t)
+		})
 	})
 }
 
@@ -459,7 +435,7 @@ func (x grantRepo) Grant(ctx context.Context, g model.UserGrant, now time.Time) 
 		return err
 	}
 	// 相邻 subject_id 的并发授权可能触发 RR 间隙锁死锁（1213）——事务幂等，有界重试。
-	return runWithDeadlockRetry(func() error {
+	return repository.RetryWrite(ctx, func() error {
 		return db.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Table("rbac_user_grants").
 				Where("tenant_id = ? AND subject_id = ? AND permission_id = ? AND revoked_at IS NULL", t, g.SubjectID, g.PermissionID).
@@ -489,7 +465,7 @@ func (x grantRepo) Revoke(ctx context.Context, subjectID string, permissionID ui
 	}
 	// 同 base 仓储：UPDATE 幂等，RR 间隙锁死锁有界重试。
 	var affected int64
-	err = runWithDeadlockRetry(func() error {
+	err = repository.RetryWrite(ctx, func() error {
 		return db.Transaction(func(tx *gorm.DB) error {
 			res := tx.Table("rbac_user_grants").
 				Where("tenant_id = ? AND subject_id = ? AND permission_id = ? AND revoked_at IS NULL", t, subjectID, permissionID).

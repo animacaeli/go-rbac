@@ -4,6 +4,7 @@ import (
 	"github.com/animacaeli/go-rbac"
 	rediscache "github.com/animacaeli/go-rbac/cache/redis"
 	"github.com/animacaeli/go-rbac/model"
+	"github.com/animacaeli/go-rbac/modules/audit"
 	"github.com/animacaeli/go-rbac/modules/tenant"
 	"github.com/redis/go-redis/v9"
 )
@@ -107,4 +108,41 @@ func (s *IsolationSuite) TestNamespacedCache_DoesNotShareKeys() {
 	s.NoError(err)
 	s.False(d.GlobalEpochExists)
 	s.NotEmpty(s.cacheKeys("app:env-a:tenant-local:rbac:acme:subject:ns-check:perm:"))
+}
+
+func (s *IsolationSuite) TestTenantOutbox_BatchIsolationAndRollback() {
+	// Arrange
+	m := tenant.New()
+	sink := audit.New()
+	app, err := rbac.New(rbac.WithDB(s.db), rbac.WithModules(m, sink), rbac.WithOutbox())
+	s.Require().NoError(err)
+	s.Require().NoError(app.Migrate(s.ctx))
+	s.T().Cleanup(func() {
+		s.NoError(s.db.Exec("DROP TABLE IF EXISTS rbac_outbox").Error)
+		s.NoError(s.db.Exec("DELETE FROM schema_migrations WHERE module='outbox'").Error)
+	})
+	ctx := s.tenantCtx("acme")
+	admin := s.ac("acme", "acme-admin")
+	role, err := app.Roles().Create(ctx, admin, "tenant_batch", "Batch", "")
+	s.Require().NoError(err)
+	// Act
+	for range 2 {
+		s.Require().NoError(app.UserRoles().AssignRoleToSubjects(ctx, admin, role.ID, []string{"tx-A", "tx-B", "tx-A"}))
+	}
+	// Assert
+	actual, err := app.UserRoles().ListSubjects(ctx, role.ID)
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"tx-A", "tx-B"}, actual)
+	logs, err := audit.NewQuery(sink).List(ctx, audit.Filter{Subject: role.Code})
+	s.Require().NoError(err)
+	s.Len(logs, 3)
+	s.Require().NoError(s.db.Exec("DROP TABLE rbac_outbox").Error)
+	s.Error(app.UserRoles().Assign(ctx, admin, "tx-C", role.ID))
+	roles, err := app.UserRoles().ListRoles(ctx, "tx-C")
+	s.NoError(err)
+	s.Empty(roles)
+	s.Error(m.SeedSuperAdminInTenant(s.ctx, "acme", "tx-C"))
+	isAdmin, err := app.Authorizer().IsSuperAdministrator(ctx, s.ac("acme", "tx-C"))
+	s.NoError(err)
+	s.False(isAdmin)
 }

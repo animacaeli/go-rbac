@@ -69,15 +69,17 @@ func (s *GrantService) Grant(ctx context.Context, operator AuthorizationContext,
 		Reason:       reason,
 		CreatedBy:    operator.SubjectID.String(),
 	}
-	if err := s.deps.Grants.Grant(ctx, g, now); err != nil {
-		return err
-	}
-	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
-	detail := map[string]string{"permission": permissionCode, "reason": reason}
-	if expiresAt != nil {
-		detail["expires_at"] = expiresAt.Format(time.RFC3339)
-	}
-	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserGranted, operator, subjectID, detail)))
+	return s.deps.mutate(ctx, func(ctx context.Context) error {
+		if err := s.deps.Grants.Grant(ctx, g, now); err != nil {
+			return err
+		}
+		syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+		detail := map[string]string{"permission": permissionCode, "reason": reason}
+		if expiresAt != nil {
+			detail["expires_at"] = expiresAt.Format(time.RFC3339)
+		}
+		return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserGranted, operator, subjectID, detail)))
+	})
 }
 
 // Revoke 撤销用户当前活跃的额外授权（保留记录，§2.5）。
@@ -96,17 +98,26 @@ func (s *GrantService) Revoke(ctx context.Context, operator AuthorizationContext
 		return err
 	}
 	now := time.Now().UTC()
-	rows, err := s.deps.Grants.Revoke(ctx, subjectID, perm.ID, operator.SubjectID.String(), now)
-	if err != nil {
-		return err
+	var missing bool
+	err = s.deps.mutate(ctx, func(ctx context.Context) error {
+		missing = false
+		rows, err := s.deps.Grants.Revoke(ctx, subjectID, perm.ID, operator.SubjectID.String(), now)
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			missing = true
+			return s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+		}
+		syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+		return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventGrantRevoked, operator, subjectID, map[string]string{
+			"permission": permissionCode,
+		})))
+	})
+	if missing {
+		return errors.Join(fmt.Errorf("%w: subject=%s permission=%s", ErrGrantNotFound, subjectID, permissionCode), err)
 	}
-	if rows == 0 {
-		return errors.Join(fmt.Errorf("%w: subject=%s permission=%s", ErrGrantNotFound, subjectID, permissionCode), s.deps.invalidateSubject(ctx, SubjectID(subjectID)))
-	}
-	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
-	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventGrantRevoked, operator, subjectID, map[string]string{
-		"permission": permissionCode,
-	})))
+	return err
 }
 
 // FindActive 返回当前未撤销的授权记录（无论是否已到期）。

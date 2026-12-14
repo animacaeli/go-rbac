@@ -14,7 +14,8 @@ func TestModule_Meta(t *testing.T) {
 	// Act + Assert
 	require.Equal(t, "audit", m.Name())
 	migs := m.Migrations()
-	require.Len(t, migs, 1)
+	require.Len(t, migs, 2)
+	require.Equal(t, "0002", migs[1].Version)
 	require.Equal(t, "0001", migs[0].Version)
 	require.Equal(t, "audit", migs[0].Module)
 	require.Contains(t, migs[0].SQL, "CREATE TABLE IF NOT EXISTS rbac_audit_logs")

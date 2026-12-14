@@ -76,6 +76,12 @@ func New(opts ...Option) (*App, error) {
 		app.migrations = append(app.migrations, mod.Migrations()...)
 	}
 
+	if cfg.outbox {
+		if !events.Configured() {
+			return nil, fmt.Errorf("%w: outbox requires audit or an event sink", ErrInvalidOption)
+		}
+		app.migrations = append(app.migrations, migrations.Outbox())
+	}
 	return app, nil
 }
 
@@ -98,6 +104,10 @@ func (a *App) rebuildServices() {
 		}
 	}
 	authorizer.SetCachePrefix(prefix)
+	a.channel = prefix + "simple"
+	if authorizer.Cached() {
+		a.channel = prefix + "cached"
+	}
 	a.authorizer = authorizer
 
 	deps := core.ServiceDeps{
@@ -111,6 +121,7 @@ func (a *App) rebuildServices() {
 		Events:          a.events,
 		GrantorMustHold: a.cfg.grantorMustHold,
 		TenancyRequired: a.tenantScope,
+		Transact:        a.mutate,
 	}
 	a.roles = core.NewRoleService(deps)
 	a.userRoles = core.NewUserRoleService(deps)
@@ -125,6 +136,7 @@ type App struct {
 	authorizer  *core.AuthorizationService
 	events      *core.EventBus
 	tenantScope bool
+	channel     string
 	roles       *core.RoleService
 	userRoles   *core.UserRoleService
 	grants      *core.GrantService
@@ -232,31 +244,34 @@ func (a *App) SyncPermissions(ctx context.Context) (registry.SyncResult, error) 
 		return result, fmt.Errorf("%w: %s; fix the database rows before syncing",
 			registry.ErrCodeConflict, strings.Join(result.Conflicts, "; "))
 	}
-	var syncErr error
-	if plan.Changed() {
-		if err := a.repos.Permissions.ApplySync(ctx, plan); err != nil {
-			return result, fmt.Errorf("rbac: sync apply: %w", err)
-		}
-		if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+	err = a.mutate(ctx, func(ctx context.Context) error {
+		var syncErr error
+		if plan.Changed() {
+			if err := a.repos.Permissions.ApplySync(ctx, plan); err != nil {
+				return fmt.Errorf("rbac: sync apply: %w", err)
+			}
+			if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+				syncErr = fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
+			}
+			operator := core.AuthorizationContext{}
+			if tenant, ok := core.TenantFromContext(ctx); ok {
+				operator.TenantID = tenant
+			}
+			if err := a.events.Record(ctx, core.NewEvent(core.EventPermissionsSynced,
+				operator, "registry", map[string]string{
+					"created":     strconv.Itoa(result.Created),
+					"updated":     strconv.Itoa(result.Updated),
+					"reactivated": strconv.Itoa(result.Reactivated),
+					"deprecated":  strconv.Itoa(result.Deprecated),
+				})); err != nil {
+				return errors.Join(syncErr, fmt.Errorf("%w: %w", core.ErrAuditFailedAfterCommit, err))
+			}
+		} else if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
 			syncErr = fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
 		}
-		operator := core.AuthorizationContext{}
-		if tenant, ok := core.TenantFromContext(ctx); ok {
-			operator.TenantID = tenant
-		}
-		if err := a.events.Record(ctx, core.NewEvent(core.EventPermissionsSynced,
-			operator, "registry", map[string]string{
-				"created":     strconv.Itoa(result.Created),
-				"updated":     strconv.Itoa(result.Updated),
-				"reactivated": strconv.Itoa(result.Reactivated),
-				"deprecated":  strconv.Itoa(result.Deprecated),
-			})); err != nil {
-			return result, errors.Join(syncErr, fmt.Errorf("%w: %w", core.ErrAuditFailedAfterCommit, err))
-		}
-	} else if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
-		syncErr = fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
-	}
-	return result, syncErr
+		return syncErr
+	})
+	return result, err
 }
 
 // ValidatePermissionCodes 启动期权限码交叉校验（§2.6）：将路由或集中声明的
@@ -293,49 +308,56 @@ func (a *App) SeedSuperAdmin(ctx context.Context, subjectID string) error {
 	// 超管种子固定写入平台域（tenant_id=''，§2.9 default 域），
 	// 与租户模块的租户超管种子（SeedSuperAdminInTenant）区分。
 	ctx = core.ContextWithTenant(ctx, "")
-	role, err := a.repos.Roles.FindByCode(ctx, model.BuiltinSuperAdminRoleCode)
-	if repository.IsNotFound(err) {
-		role = &model.Role{
-			Code:        model.BuiltinSuperAdminRoleCode,
-			Name:        "超级管理员",
-			Description: "内置受保护角色：超级管理员载体（不可经管理接口授予、撤销、删除、禁用）",
-			IsBuiltin:   true,
-			Status:      model.RoleStatusEnabled,
+	return a.mutate(ctx, func(ctx context.Context) error {
+		role, err := a.repos.Roles.FindByCode(ctx, model.BuiltinSuperAdminRoleCode)
+		if repository.IsNotFound(err) {
+			role = &model.Role{
+				Code:        model.BuiltinSuperAdminRoleCode,
+				Name:        "超级管理员",
+				Description: "内置受保护角色：超级管理员载体（不可经管理接口授予、撤销、删除、禁用）",
+				IsBuiltin:   true,
+				Status:      model.RoleStatusEnabled,
+			}
+			if err := a.repos.Roles.Create(ctx, role); err != nil {
+				// 并发种子：另一实例已创建同名角色 → 回读（幂等）。
+				if !repository.IsDuplicate(err) {
+					return fmt.Errorf("rbac: seed super admin role: %w", err)
+				}
+				role, err = a.repos.Roles.FindByCode(ctx, model.BuiltinSuperAdminRoleCode)
+				if err != nil {
+					return fmt.Errorf("rbac: seed super admin role: %w", err)
+				}
+				if !role.IsBuiltin {
+					return fmt.Errorf("%w: role %q exists but is not builtin; refusing to seed", core.ErrBuiltinRoleProtected, role.Code)
+				}
+			}
+		} else if err != nil {
+			return err
 		}
-		if err := a.repos.Roles.Create(ctx, role); err != nil {
-			// 并发种子：另一实例已创建同名角色 → 回读（幂等）。
-			if !repository.IsDuplicate(err) {
-				return fmt.Errorf("rbac: seed super admin role: %w", err)
-			}
-			role, err = a.repos.Roles.FindByCode(ctx, model.BuiltinSuperAdminRoleCode)
-			if err != nil {
-				return fmt.Errorf("rbac: seed super admin role: %w", err)
-			}
-			if !role.IsBuiltin {
-				return fmt.Errorf("%w: role %q exists but is not builtin; refusing to seed", core.ErrBuiltinRoleProtected, role.Code)
+		// 防止与同名非内置角色混淆：只有 is_builtin 角色才是超管载体。
+		// （RoleService.Create 已拒绝创建保留 code，此处防御历史脏数据。）
+		if !role.IsBuiltin {
+			return fmt.Errorf("%w: role %q exists but is not builtin; refusing to seed", core.ErrBuiltinRoleProtected, role.Code)
+		}
+		if err := a.repos.UserRoles.Assign(ctx, subjectID, role.ID); err != nil {
+			return fmt.Errorf("rbac: seed super admin subject: %w", err)
+		}
+		if a.cfg.outbox {
+			if err := a.events.Record(ctx, core.NewEvent(core.EventAdminSeeded, core.AuthorizationContext{}, subjectID, nil)); err != nil {
+				return err
 			}
 		}
-	} else if err != nil {
-		return err
-	}
-	// 防止与同名非内置角色混淆：只有 is_builtin 角色才是超管载体。
-	// （RoleService.Create 已拒绝创建保留 code，此处防御历史脏数据。）
-	if !role.IsBuiltin {
-		return fmt.Errorf("%w: role %q exists but is not builtin; refusing to seed", core.ErrBuiltinRoleProtected, role.Code)
-	}
-	if err := a.repos.UserRoles.Assign(ctx, subjectID, role.ID); err != nil {
-		return fmt.Errorf("rbac: seed super admin subject: %w", err)
-	}
-	if a.tenantScope {
-		if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+		if a.tenantScope {
+			if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+				return fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
+			}
+			return nil
+		}
+		if err := a.authorizer.SyncSubjectVersion(ctx, core.SubjectID(subjectID)); err != nil {
 			return fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
 		}
 		return nil
-	}
-	if err := a.authorizer.SyncSubjectVersion(ctx, core.SubjectID(subjectID)); err != nil {
-		return fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
-	}
-	return nil
+	})
 }
 
 // SyncSubjectVersion 将主体版本的权威值同步到缓存副本（无数据变更，仅同步）。

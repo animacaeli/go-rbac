@@ -33,6 +33,7 @@ import (
 	"github.com/animacaeli/go-rbac"
 	"github.com/animacaeli/go-rbac/core"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 //go:embed migrations/*.sql
@@ -89,6 +90,9 @@ func (m *Module) Dependencies() []string { return nil }
 
 // Register 注入事件实现并捕获数据库句柄。只做注册，不触库（§3.3）。
 func (m *Module) Register(app *rbac.App) error {
+	if m.policy == PolicyLogOnly && app.OutboxEnabled() {
+		return fmt.Errorf("%w: outbox requires strict audit", rbac.ErrInvalidOption)
+	}
 	m.app = app
 	m.db = app.DB()
 	app.SetEventSink(m)
@@ -101,19 +105,25 @@ func (m *Module) Migrations() []rbac.Migration {
 	if err != nil {
 		panic(fmt.Sprintf("rbac/modules/audit: read embedded migration: %v", err))
 	}
+	ids, err := auditFS.ReadFile("migrations/0002_event_id.sql")
+	if err != nil {
+		panic(err)
+	}
 	return []rbac.Migration{
 		{Module: m.Name(), Version: "0001", Name: "audit_logs", SQL: string(data)},
+		{Module: m.Name(), Version: "0002", Name: "event_id", SQL: string(ids)},
 	}
 }
 
 // AuditLog 对应表 rbac_audit_logs。
 type AuditLog struct {
+	EventID    *string   `gorm:"column:event_id;size:128"`
 	ID         uint64    `gorm:"column:id;primaryKey;autoIncrement"`
 	EventType  string    `gorm:"column:event_type;size:64;not null"`
 	OperatorID string    `gorm:"column:operator_id;size:128;not null"`
 	TenantID   string    `gorm:"column:tenant_id;size:64;not null;default:''"`
 	Target     string    `gorm:"column:target;size:255;not null;default:''"`
-	Detail     string    `gorm:"column:detail;type:text"`
+	Detail     string    `gorm:"column:detail;type:mediumtext"`
 	CreatedAt  time.Time `gorm:"column:created_at;autoCreateTime:milli"`
 }
 
@@ -136,7 +146,10 @@ func (m *Module) RecordEvent(ctx context.Context, e core.Event) error {
 		Detail:     detail,
 		CreatedAt:  e.At,
 	}
-	if err := m.db.WithContext(ctx).Create(&log).Error; err != nil {
+	if e.ID != "" {
+		log.EventID = &e.ID
+	}
+	if err := m.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&log).Error; err != nil {
 		wrapped := fmt.Errorf("rbac/modules/audit: record event %s: %w", e.Type, err)
 		if m.policy == PolicyLogOnly {
 			m.logger.Error("audit record failed (log-only policy)", "err", wrapped, "event", e.Type)

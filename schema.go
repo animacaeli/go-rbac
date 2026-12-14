@@ -28,6 +28,24 @@ func (a *App) CheckSchema(ctx context.Context) error {
 			return fmt.Errorf("%w: missing %s", ErrSchemaMismatch, m.ID())
 		}
 	}
+	if seen["outbox/0001"] {
+		var incompatible bool
+		if err := db.Raw("SELECT EXISTS(SELECT 1 FROM rbac_outbox WHERE channel <> ? OR ? = 0)", a.channel, a.cfg.outbox).Scan(&incompatible).Error; err != nil {
+			return fmt.Errorf("%w: check outbox: %w", ErrSchemaMismatch, err)
+		}
+		if incompatible {
+			return fmt.Errorf("%w: drain pending outbox work with the previous configuration", ErrSchemaMismatch)
+		}
+	}
+	if seen["audit/0002"] {
+		var valid int
+		if err := db.Raw("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='rbac_audit_logs' AND index_name='uk_event_id' AND column_name='event_id' AND non_unique=0 AND sub_part IS NULL").Scan(&valid).Error; err != nil {
+			return err
+		}
+		if valid != 1 {
+			return fmt.Errorf("%w: missing audit event identity", ErrSchemaMismatch)
+		}
+	}
 	_, tenantRepo := a.repos.Authorization.(interface{ GlobalSubjectIDs() bool })
 	if seen["tenant/0001"] != a.tenantScope || tenantRepo != a.tenantScope {
 		return fmt.Errorf("%w: tenant module and database mode disagree", ErrSchemaMismatch)

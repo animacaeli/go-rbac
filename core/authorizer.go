@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/animacaeli/go-rbac/cache"
+	"github.com/animacaeli/go-rbac/internal/delivery"
 	"github.com/animacaeli/go-rbac/internal/repository"
 	"github.com/animacaeli/go-rbac/model"
 	"golang.org/x/sync/singleflight"
@@ -66,6 +67,9 @@ type AuthorizationService struct {
 func (s *AuthorizationService) SetTenantScopeRequired(required bool) {
 	s.tenantRequired = required
 }
+
+// Cached 返回是否启用权限缓存。
+func (s *AuthorizationService) Cached() bool { return !isNoopCache(s.cch) }
 
 // SetCachePrefix 仅供应用组装期设置缓存命名空间。
 func (s *AuthorizationService) SetCachePrefix(prefix string) { s.cachePrefix = prefix }
@@ -430,7 +434,7 @@ func (s *AuthorizationService) aggregateAndCache(ctx context.Context, ac Authori
 
 	// 预读最近到期时间（TTL 上限），与聚合结果一并使用。
 	now := time.Now().UTC()
-	set, nearest, expiryErr, err := s.aggregate(ctx, ac, now)
+	set, nearest, expiryErr, err := s.aggregate(ctx, ac, now, true)
 	if err != nil {
 		return aggregateResult{}, err
 	}
@@ -535,14 +539,14 @@ func (s *AuthorizationService) loadFromDB(ctx context.Context, ac AuthorizationC
 		return map[string]struct{}{}, true, nil
 	}
 	now := time.Now().UTC()
-	set, _, _, err := s.aggregate(ctx, ac, now)
+	set, _, _, err := s.aggregate(ctx, ac, now, false)
 	return set, false, err
 }
 
 // aggregate 查询数据库并求并集。
 // 返回：集合、最近临时授权到期时间（TTL 上限）、到期时间读取错误
 // （expiryErr 只影响"能否写缓存"，不影响数据正确性）、主查询错误。
-func (s *AuthorizationService) aggregate(ctx context.Context, ac AuthorizationContext, now time.Time) (set map[string]struct{}, nearest *time.Time, expiryErr error, err error) {
+func (s *AuthorizationService) aggregate(ctx context.Context, ac AuthorizationContext, now time.Time, needExpiry bool) (set map[string]struct{}, nearest *time.Time, expiryErr error, err error) {
 	subject := ac.SubjectID.String()
 
 	rolePerms, err := s.repo.EffectiveRolePermissions(ctx, subject)
@@ -553,14 +557,10 @@ func (s *AuthorizationService) aggregate(ctx context.Context, ac AuthorizationCo
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("rbac: load grant permissions: %w", err)
 	}
-	nearest, nearestErr := s.repo.NearestGrantExpiry(ctx, subject, now)
-	if nearestErr != nil {
-		// §6.5：TTL 上限依赖最近到期时间。读取失败时不得按"永久"写缓存——
-		// 否则临时授权可能在到期后被缓存继续放行至整个 TTL 结束。
-		// 处置：返回数据但不写缓存（cacheUnsafe），下次读取重新尝试。
-		nearest = nil
+	if needExpiry {
+		// 只有写入缓存时需要计算 TTL 上界。读取失败时调用方跳过写回。
+		nearest, expiryErr = s.repo.NearestGrantExpiry(ctx, subject, now)
 	}
-
 	set = make(map[string]struct{}, len(rolePerms)+len(grantPerms))
 	for _, code := range rolePerms {
 		set[code] = struct{}{}
@@ -568,7 +568,7 @@ func (s *AuthorizationService) aggregate(ctx context.Context, ac AuthorizationCo
 	for _, code := range grantPerms {
 		set[code] = struct{}{}
 	}
-	return set, nearest, nearestErr, nil
+	return set, nearest, expiryErr, nil
 }
 
 func flatten(set map[string]struct{}) []string {
@@ -704,6 +704,10 @@ func (s *AuthorizationService) SyncSubjectVersion(ctx context.Context, subjectID
 	if isNoopCache(s.cch) {
 		return nil
 	}
+	if pending := delivery.From[Event](ctx); pending != nil {
+		pending.Subjects = append(pending.Subjects, subjectID.String())
+		return nil
+	}
 	atomic.AddInt64(&s.inv.attempts, 1)
 	scope := scopeOf(ctx)
 	subject := subjectID.String()
@@ -726,18 +730,23 @@ func (s *AuthorizationService) SyncSubjectVersion(ctx context.Context, subjectID
 // IncrSubjectVersions 批量递增（角色权限变更 / 角色禁用的 fan-out，§6.3）。
 // 任一失败即返回错误，调用方可据此对管理接口整体报错。
 func (s *AuthorizationService) SyncSubjectVersions(ctx context.Context, subjectIDs []string) error {
+	var errs []error
 	for _, id := range subjectIDs {
 		if err := s.SyncSubjectVersion(ctx, SubjectID(id)); err != nil {
-			return fmt.Errorf("rbac: invalidate subject %s: %w", id, err)
+			errs = append(errs, fmt.Errorf("rbac: invalidate subject %s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // SyncGlobalEpoch 同步全局（跨租户）epoch 副本。适用：权限表（全局定义）的
 // 状态变更与权限同步——单租户域 epoch 无法让其它租户的旧生成键失效。
 func (s *AuthorizationService) SyncGlobalEpoch(ctx context.Context) error {
 	if isNoopCache(s.cch) {
+		return nil
+	}
+	if pending := delivery.From[Event](ctx); pending != nil {
+		pending.Global = true
 		return nil
 	}
 	atomic.AddInt64(&s.inv.attempts, 1)
@@ -758,6 +767,10 @@ func (s *AuthorizationService) SyncGlobalEpoch(ctx context.Context) error {
 // 代价是全员冷启动一次（§6.3）。
 func (s *AuthorizationService) SyncEpoch(ctx context.Context) error {
 	if isNoopCache(s.cch) {
+		return nil
+	}
+	if pending := delivery.From[Event](ctx); pending != nil {
+		pending.Epoch = true
 		return nil
 	}
 	atomic.AddInt64(&s.inv.attempts, 1)

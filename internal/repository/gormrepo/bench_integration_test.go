@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func setupBench(b *testing.B, count int) *benchEnv {
 	}
 	ctx := context.Background()
 	for _, t := range []string{
-		"schema_migrations", "rbac_user_grants", "rbac_role_permissions",
+		"schema_migrations", "rbac_counters", "rbac_user_grants", "rbac_role_permissions",
 		"rbac_user_roles", "rbac_permissions", "rbac_roles",
 	} {
 		if err := db.Exec("DROP TABLE IF EXISTS " + t).Error; err != nil {
@@ -203,4 +204,33 @@ func reportP99(b *testing.B, latencies []time.Duration) {
 	p99 := latencies[len(latencies)*99/100]
 	b.ReportMetric(float64(p50.Nanoseconds())/1e6, "p50-ms")
 	b.ReportMetric(float64(p99.Nanoseconds())/1e6, "p99-ms")
+}
+func BenchmarkAssignSubjects_1k(b *testing.B) {
+	env := setupBench(b, 100)
+	ctx := context.Background()
+	admin := core.AuthorizationContext{SubjectID: "bench-admin"}
+	subjects := make([]string, 1000)
+	for i := range subjects {
+		subjects[i] = fmt.Sprintf("batch-%04d", i)
+	}
+	times := make([]time.Duration, 0, b.N)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		role, err := env.app.Roles().Create(ctx, admin, fmt.Sprintf("batch_%d", i), "批量角色", "")
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		start := time.Now()
+		if err = env.app.UserRoles().AssignRoleToSubjects(ctx, admin, role.ID, subjects); err != nil {
+			b.Fatal(err)
+		}
+		times = append(times, time.Since(start))
+	}
+	b.StopTimer()
+	slices.Sort(times)
+	for _, p := range []int{95, 99} {
+		b.ReportMetric(float64(times[(len(times)*p-1)/100].Microseconds())/1000, fmt.Sprintf("p%d-ms", p))
+	}
 }

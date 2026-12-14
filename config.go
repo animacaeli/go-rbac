@@ -23,6 +23,7 @@ type config struct {
 	grantorMustHold bool
 	cacheTTL        time.Duration
 	cacheNamespace  string
+	outbox          bool
 }
 
 // Option 是 rbac.New 的配置项（§4.1）。

@@ -39,7 +39,7 @@ type Repos struct {
 // New 以给定 GORM DB 句柄构造。句柄由业务项目创建并注入（rbac.WithDB）。
 func New(db *gorm.DB) *Repos { return &Repos{db: db} }
 
-func (r *Repos) writer(ctx context.Context) *gorm.DB { return r.db.WithContext(ctx) }
+func (r *Repos) writer(ctx context.Context) *gorm.DB { return repository.Writer(ctx, r.db) }
 
 // BumpCounterTx 在既有事务内递增计数器（UPSERT 自增）。
 // 授权变更与版本递增同事务的权威落点（§6.2；外部审核 P0-1）。
@@ -378,27 +378,10 @@ func (x userRoleRepo) AssignRoleToSubjects(ctx context.Context, roleID uint64, s
 	if len(subjectIDs) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(subjectIDs))
-	return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := LockRoles(tx, []uint64{roleID}, nil); err != nil {
-			return err
-		}
-		for _, sid := range subjectIDs {
-			if _, dup := seen[sid]; dup {
-				continue
-			}
-			seen[sid] = struct{}{}
-			inserted, err := insertUserRoles(tx, []model.UserRole{{SubjectID: sid, RoleID: roleID}})
-			if err != nil {
-				return err
-			}
-			if inserted > 0 {
-				if err := BumpCounterTx(tx, subjectVersionKey(ctx, sid)); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+	return repository.RetryWrite(ctx, func() error {
+		return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+			return AssignSubjectsTx(ctx, tx, roleID, subjectIDs, nil)
+		})
 	})
 }
 
@@ -485,7 +468,7 @@ func (x rolePermissionRepo) SetPermissions(ctx context.Context, roleID uint64, p
 
 	// 差量事务幂等：并发下 RR 间隙锁死锁（1213）有界重试（同 Grant）。
 	// 角色级变更递增 epoch（P0-2）：一次原子失效全域，消除逐用户 fan-out 的部分成功。
-	return runWithDeadlockRetry(func() error {
+	return repository.RetryWrite(ctx, func() error {
 		return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
 			var tenant *string
 			if t, ok := repository.TenantFromContext(ctx); ok && t != "" {
@@ -579,7 +562,7 @@ type userGrantRepo struct{ r *Repos }
 // 再插入新授权。数据库生成列 + 唯一约束兜底并发漏网（§5.2/§5.3）。
 func (x userGrantRepo) Grant(ctx context.Context, g model.UserGrant, now time.Time) error {
 	// 相邻 subject_id 的并发授权可能触发 RR 间隙锁死锁（1213）——事务幂等，有界重试。
-	return runWithDeadlockRetry(func() error {
+	return repository.RetryWrite(ctx, func() error {
 		return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := tx.Model(&model.UserGrant{}).
 				Where("subject_id = ? AND permission_id = ? AND revoked_at IS NULL", g.SubjectID, g.PermissionID).
@@ -603,7 +586,7 @@ func (x userGrantRepo) Revoke(ctx context.Context, subjectID string, permissionI
 	// 单条 UPDATE 同样持有唯一索引 next-key 锁：并发授权/撤销风暴下可成为
 	// 死锁受害者（CI 并发压力测试实测）。UPDATE 幂等，有界重试。
 	var affected int64
-	err := runWithDeadlockRetry(func() error {
+	err := repository.RetryWrite(ctx, func() error {
 		return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
 			res := tx.Model(&model.UserGrant{}).
 				Where("subject_id = ? AND permission_id = ? AND revoked_at IS NULL", subjectID, permissionID).

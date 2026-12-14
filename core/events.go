@@ -2,16 +2,19 @@ package core
 
 import (
 	"context"
-	"fmt"
+	"crypto/rand"
+	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/animacaeli/go-rbac/internal/delivery"
 )
 
 // EventType 是授权体系变更事件类型（§2.10）。审计模块是这些历史的唯一归属。
 type EventType string
 
 const (
+	EventAdminSeeded            EventType = "admin.seeded"
 	EventRoleCreated            EventType = "role.created"
 	EventRoleUpdated            EventType = "role.updated"
 	EventRoleDeleted            EventType = "role.deleted"
@@ -26,7 +29,7 @@ const (
 )
 
 // Event 描述一次授权体系变更：操作人、目标对象、变更内容、时间（§2.10）。
-// ID 为进程内生成的唯一标识（事件类型 + 纳秒时间戳 + 随机后缀），
+// ID 是跨进程随机标识，Outbox 重投保留原值，
 // 供审计消费端做幂等去重（同一重试产生不同 ID——重试产生新的历史记录
 // 是文档化语义，见各服务方法注释）。
 type Event struct {
@@ -41,12 +44,10 @@ type Event struct {
 	At     time.Time
 }
 
-var eventSeq atomic.Uint64
-
 // NewEvent 构造事件并填充时间与唯一 ID。
 func NewEvent(t EventType, operator AuthorizationContext, target string, detail map[string]string) Event {
 	return Event{
-		ID:       fmt.Sprintf("%s-%d-%d", t, time.Now().UnixNano(), eventSeq.Add(1)),
+		ID:       rand.Text(),
 		Type:     t,
 		Operator: operator.SubjectID,
 		TenantID: operator.TenantID,
@@ -67,11 +68,10 @@ type NoopEventSink struct{}
 // RecordEvent 无操作。
 func (NoopEventSink) RecordEvent(context.Context, Event) error { return nil }
 
-// EventBus 是事件的分发点：服务层在数据库提交 + 缓存失效成功后写入；
+// EventBus 分发授权变更。开启事务收集时，事件与缓存同步在提交后分别执行。
 // Audit 模块在注册时通过 rbac.App.SetEventSink 注入实现。
 //
-// 失败策略（§2.10）：Record 错误向上传播，管理接口整体报错——
-// 与 §6.7 "无 Outbox 时以整体报错保证不出现半成功状态"一致。
+// 投递失败会向上传播。只有启用 Outbox 时，未确认的任务才会持久保留。
 type EventBus struct {
 	mu   sync.RWMutex
 	sink EventSink
@@ -92,8 +92,35 @@ func (b *EventBus) SetSink(sink EventSink) {
 	b.sink = sink
 }
 
+// Configured 判断是否有可接收持久化事件的消费者。
+func (b *EventBus) Configured() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	switch b.sink.(type) {
+	case nil, NoopEventSink, *NoopEventSink:
+		return false
+	}
+	return true
+}
+
+// DeliverRequired 以同一份消费者快照检查并发送，避免运行期切换为空消费者时误确认。
+func (b *EventBus) DeliverRequired(ctx context.Context, e Event) error {
+	b.mu.RLock()
+	sink := b.sink
+	b.mu.RUnlock()
+	switch sink.(type) {
+	case nil, NoopEventSink, *NoopEventSink:
+		return errors.New("rbac: missing event sink")
+	}
+	return sink.RecordEvent(ctx, e)
+}
+
 // Record 分发事件。
 func (b *EventBus) Record(ctx context.Context, e Event) error {
+	if pending := delivery.From[Event](ctx); pending != nil {
+		pending.Events = append(pending.Events, e)
+		return nil
+	}
 	b.mu.RLock()
 	sink := b.sink
 	b.mu.RUnlock()

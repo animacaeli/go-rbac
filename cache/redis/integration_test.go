@@ -250,11 +250,12 @@ func (s *ConsistencySuite) TestPerformanceBaselines() {
 	for i := 0; i < n; i++ {
 		start := time.Now()
 		ok, err := s.app.Authorizer().HasPermission(s.ctx, user, "user:list")
+		latencies = append(latencies, time.Since(start))
 		s.Require().NoError(err)
 		s.Require().True(ok)
-		latencies = append(latencies, time.Since(start))
 	}
 	p99 := percentile(latencies, 0.99)
+	s.T().Logf("Redis hit n=%d p95=%s p99=%s", n, percentile(latencies, 0.95), p99)
 	// §9.4 命中路径准入基线 P99 < 1ms（开发机实测 ~0.2-0.5ms）。
 	// GitHub 共享 runner 的网络栈抖动可达数毫秒，按环境放宽一个数量级
 	// （仍能捕获数量级回归）；严格阈值在本地 / RBAC_TEST_PERF_STRICT=1 下生效。

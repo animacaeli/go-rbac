@@ -45,6 +45,8 @@ import (
 
 	"github.com/animacaeli/go-rbac"
 	"github.com/animacaeli/go-rbac/core"
+	"github.com/animacaeli/go-rbac/internal/delivery"
+	"github.com/animacaeli/go-rbac/internal/repository"
 	gormrepo "github.com/animacaeli/go-rbac/internal/repository/gormrepo"
 	"github.com/animacaeli/go-rbac/migrations"
 	"github.com/animacaeli/go-rbac/model"
@@ -146,23 +148,25 @@ func (m *Module) SeedSuperAdminInTenant(ctx context.Context, tenantID, subjectID
 	}
 	ctx = core.ContextWithTenant(ctx, tenantID)
 
-	roleID, err := m.ensureBuiltinRole(ctx, tenantID)
-	if err != nil {
-		return err
-	}
-	// 经租户仓储写入：版本递增与绑定同事务（原先的裸 INSERT 绕过了计数器，
-	// 会让已有缓存的主体在 TTL 内看不到超管身份）。
-	if err := m.repos.Assemble().UserRoles.Assign(ctx, subjectID, roleID); err != nil {
-		return fmt.Errorf("rbac/modules/tenant: seed tenant super admin subject: %w", err)
-	}
-	// 绑定提交后再同步缓存副本（与 App.SeedSuperAdmin 一致）。
-	return m.app.SyncSubjectVersion(ctx, subjectID)
+	return m.app.ApplyMutation(ctx, delivery.Mutation{Apply: func(ctx context.Context) error {
+		roleID, err := m.ensureBuiltinRole(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		// 经租户仓储写入：版本递增与绑定同事务（原先的裸 INSERT 绕过了计数器，
+		// 会让已有缓存的主体在 TTL 内看不到超管身份）。
+		if err := m.repos.Assemble().UserRoles.Assign(ctx, subjectID, roleID); err != nil {
+			return fmt.Errorf("rbac/modules/tenant: seed tenant super admin subject: %w", err)
+		}
+		// 绑定提交后再同步缓存副本（与 App.SeedSuperAdmin 一致）。
+		return m.app.SyncSubjectVersion(ctx, subjectID)
+	}, SeedSubject: subjectID})
 }
 
 // ensureBuiltinRole 确保指定租户存在内置超管角色，返回角色 ID。
 func (m *Module) ensureBuiltinRole(ctx context.Context, tenantID string) (uint64, error) {
 	var id uint64
-	err := m.db.WithContext(ctx).
+	err := repository.Writer(ctx, m.db).
 		Table("rbac_roles").
 		Select("id").
 		Where("tenant_id = ? AND code = ? AND is_builtin = ?", tenantID, model.BuiltinSuperAdminRoleCode, true).
@@ -174,7 +178,7 @@ func (m *Module) ensureBuiltinRole(ctx context.Context, tenantID string) (uint64
 		return id, nil
 	}
 	// INSERT IGNORE：并发种子时唯一键 (tenant_id, code) 冲突静默幂等。
-	if err := m.db.WithContext(ctx).Exec(
+	if err := repository.Writer(ctx, m.db).Exec(
 		"INSERT IGNORE INTO rbac_roles (tenant_id, code, name, description, is_builtin, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))",
 		tenantID, model.BuiltinSuperAdminRoleCode,
 		"超级管理员（租户）", "内置受保护角色：租户级超级管理员载体",
@@ -186,7 +190,7 @@ func (m *Module) ensureBuiltinRole(ctx context.Context, tenantID string) (uint64
 		ID        uint64
 		IsBuiltin bool
 	}
-	err = m.db.WithContext(ctx).
+	err = repository.Writer(ctx, m.db).
 		Table("rbac_roles").
 		Select("id, is_builtin").
 		Where("tenant_id = ? AND code = ?", tenantID, model.BuiltinSuperAdminRoleCode).

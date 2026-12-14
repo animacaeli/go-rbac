@@ -203,12 +203,33 @@ Audit 提供两档失败策略，注意二者**不是**同一保证：
 
 | 策略 | 行为 | 保证 |
 |---|---|---|
-| Strict（默认） | 审计写入失败 → 操作返回 `ErrAuditFailedAfterCommit` | 投递失败可见、可告警；**不是**事务性审计（业务变更已提交，存在审计缺口窗口） |
-| LogOnly | 失败仅记日志，操作继续 | 管理可用性优先，接受审计缺口 |
+| Strict（默认） | 审计写入失败 → 操作返回 `ErrAuditFailedAfterCommit` | 投递失败可见、可告警；**不是**### 事务投递与故障恢复（v0.7 起可选）
 
-事务性审计（业务变更与审计事件同事务提交 + Outbox 可靠投递 + 事件 ID
-幂等消费）是规划中的增强（`docs/phase3-evaluation.md`）。`Event.ID` 已就位，
-消费端可据此去重。
+```go
+auditMod := audit.New()
+app, err := rbac.New(rbac.WithDB(db), rbac.WithModules(auditMod), rbac.WithOutbox())
+if err != nil { return err }
+if err := app.Migrate(ctx); err != nil { return err }
+
+// 在应用管理的定时任务中执行，每次限制处理数量
+processed, err := app.ProcessOutbox(ctx, 100)
+if err != nil { slog.Error("RBAC 投递失败", "confirmed", processed, "err", err) }
+```
+
+`WithOutbox` 让核心角色、用户角色、额外授权、权限同步与状态变更，以及管理员
+初始化，在变更事务内保存待投递的事件和缓存同步任务。任务入库失败时一起回滚。
+提交后立即尝试投递，失败返回 `ErrOutboxPending`，并保留原始审计或失效错误。
+此时业务写入已提交，只重试投递。菜单与数据范围模块的独立写入不产生这类事件。
+
+- 库不启动后台任务。用无租户的可信任务上下文每隔几秒调用 `ProcessOutbox`，
+  监控 `OutboxStatus` 的积压、最早创建时间、尝试次数。进程中断后租约最长 30 秒，
+  已知失败按 1 到 64 秒退避。确认成功后删除任务。缓存补偿前仍可能读到旧权限。
+- 允许多实例消费，按至少一次投递。内置审计按 `Event.ID` 去重，自定义消费者也必须去重。
+  与 `WithLogOnly` 不可共用。`admin.seeded` 记录可信初始化调用，重复调用也会记录。
+- 同一数据库的写入方和消费者要使用一致的身份模式、缓存配置和审计目标。切换前先暂停写入，
+  等旧任务全部确认。若仍有其他通道的任务，`CheckSchema` 会拒绝启动。
+- 启用前先迁移。审计迁移 `0002` 为旧日志保留空事件 ID，扩容详情字段并添加唯一索引。
+  新增 `outbox/0001` 仅在显式开启时执行。大表请先在预发布环境评估 DDL 锁与空间。
 
 ### Menu（§2.7）/ DataScope（§2.8）
 
@@ -307,7 +328,7 @@ ctx = core.ContextWithTenant(ctx, tenantID)
 | Revoke（额外授权撤销） | 首次可能已成功（错误仅来自失效同步）→ 重试返回 `ErrGrantNotFound` 即表示此前已生效 |
 | Create / Delete（角色） | **不可盲目重试**：变更已提交时 Create 返回 `ErrRoleCodeExists`、Delete 返回 `ErrRoleNotFound`；收到 `ErrAuditFailedAfterCommit` 应按"已生效但审计缺失"处理 |
 
-重试时需防止覆盖其他操作者的后续变更。审计失败需要独立处置，重复调用无法重建原始审计历史。
+未启用 Outbox 时，审计失败需要独立处置，重复调用无法重建原始审计历史。启用时请仅补投原任务。
 
 ## 管理接口安全责任边界
 
@@ -356,7 +377,7 @@ request context，内部 Job 需自行 `core.ContextWithTenant`，缺失即 fail
       默认 SELF）、Multi-Tenant（§5.5 迁移契约测试 = 第一验收项：升级/全新双路径 +
       双租户隔离/跨租户拒绝/平台与租户超管边界/缓存域隔离）、net/http 适配器、
       CUSTOM 数据范围与 Outbox 评估（结论见 [docs/phase3-evaluation.md](docs/phase3-evaluation.md)，
-      均维持延后并有明确触发条件）
+      CUSTOM 仍延后，事务投递已在 v0.7 提供）
 - [x] **Phase 4 稳定性与生态**：godoc 文档与示例、接入示例（basic / redis /
       tenant）、MySQL 8.0 + 8.4 LTS 兼容矩阵（[5.7 评估：不支持]
       (docs/db-compatibility.md)）、并发授权与主从延迟边界测试、§9.3 安全

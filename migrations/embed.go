@@ -56,3 +56,11 @@ func migrationFromFilename(name string) (Migration, error) {
 	}
 	return Migration{Module: CoreModule, Version: version, Name: rest}, nil
 }
+
+//go:embed outbox.sql
+var outboxSQL string
+
+// Outbox 返回启用事务型投递时所需的迁移。
+func Outbox() Migration {
+	return Migration{Module: "outbox", Version: "0001", Name: "pending_delivery", SQL: outboxSQL}
+}

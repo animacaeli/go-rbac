@@ -116,8 +116,6 @@ func (h *serviceHarness) expectGrantorHolds(codes ...string) {
 		Return(codes, nil)
 	h.authzRepo.On("EffectiveGrantPermissions", mock.Anything, operator.SubjectID.String(), mock.AnythingOfType("time.Time")).
 		Return(nil, nil)
-	h.authzRepo.On("NearestGrantExpiry", mock.Anything, operator.SubjectID.String(), mock.AnythingOfType("time.Time")).
-		Return(nil, nil)
 }
 
 // expectGrantorIsSuper 配置 operator 为超级管理员（持权约束豁免）。
