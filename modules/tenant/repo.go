@@ -48,8 +48,11 @@ func (r *Repos) Assemble() repository.Repos {
 
 func (r *Repos) writer(ctx context.Context) (*gorm.DB, string, error) {
 	tenantID, ok := core.TenantFromContext(ctx)
-	if !ok {
-		return nil, "", errScopeMissing
+	if !ok || (tenantID == "" && !repository.PlatformAccess(ctx)) {
+		return nil, "", errors.Join(core.ErrTenantRequired, errScopeMissing)
+	}
+	if tenantID != "" && !core.ValidTenantID(tenantID) {
+		return nil, "", core.ErrInvalidTenantID
 	}
 	return repository.Writer(ctx, r.db), tenantID, nil
 }
@@ -392,7 +395,7 @@ func (x userRoleRepo) ListBySubject(ctx context.Context, subjectID string) ([]mo
 	return urs, nil
 }
 
-func (x userRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string) ([]model.Role, error) {
+func (x userRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.Role, error) {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return nil, err
@@ -402,14 +405,14 @@ func (x userRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string) 
 		Joins("JOIN rbac_user_roles ur ON ur.role_id = r.id AND ur.tenant_id = ? AND r.tenant_id = ur.tenant_id", t).
 		Where("ur.subject_id = ?", subjectID).
 		Order("r.id ASC").
-		Limit(tenantHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Scan(&roles).Error; err != nil {
 		return nil, err
 	}
 	return roles, nil
 }
 
-func (x userRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64) ([]string, error) {
+func (x userRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64, page repository.Window) ([]string, error) {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return nil, err
@@ -417,7 +420,7 @@ func (x userRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64) ([]st
 	var ids []string
 	if err := db.Table("rbac_user_roles").
 		Where("role_id = ? AND tenant_id = ?", roleID, t).
-		Limit(tenantHardLimit).
+		Order("subject_id ASC").Offset(page.Offset).Limit(page.Limit).
 		Pluck("subject_id", &ids).Error; err != nil {
 		return nil, err
 	}
@@ -497,7 +500,7 @@ func (x grantRepo) FindActive(ctx context.Context, subjectID string, permissionI
 	return &g, nil
 }
 
-func (x grantRepo) ListBySubject(ctx context.Context, subjectID string) ([]model.UserGrant, error) {
+func (x grantRepo) ListBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.UserGrant, error) {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return nil, err
@@ -506,14 +509,14 @@ func (x grantRepo) ListBySubject(ctx context.Context, subjectID string) ([]model
 	if err := db.Table("rbac_user_grants").
 		Where("tenant_id = ? AND subject_id = ?", t, subjectID).
 		Order("id DESC").
-		Limit(tenantHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Scan(&gs).Error; err != nil {
 		return nil, err
 	}
 	return gs, nil
 }
 
-func (x grantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time) ([]model.UserGrant, error) {
+func (x grantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time, page repository.Window) ([]model.UserGrant, error) {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return nil, err
@@ -522,7 +525,7 @@ func (x grantRepo) ListActiveBySubject(ctx context.Context, subjectID string, no
 	if err := db.Table("rbac_user_grants").
 		Where("tenant_id = ? AND subject_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", t, subjectID, now).
 		Order("id DESC").
-		Limit(tenantHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Scan(&gs).Error; err != nil {
 		return nil, err
 	}

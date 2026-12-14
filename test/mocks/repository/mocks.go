@@ -1214,8 +1214,8 @@ func (_c *MockUserRoleRepo_ListBySubject_Call) RunAndReturn(run func(ctx context
 }
 
 // ListRolesBySubject provides a mock function for the type MockUserRoleRepo
-func (_mock *MockUserRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string) ([]model.Role, error) {
-	ret := _mock.Called(ctx, subjectID)
+func (_mock *MockUserRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.Role, error) {
+	ret := _mock.Called(ctx, subjectID, page)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ListRolesBySubject")
@@ -1223,18 +1223,18 @@ func (_mock *MockUserRoleRepo) ListRolesBySubject(ctx context.Context, subjectID
 
 	var r0 []model.Role
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]model.Role, error)); ok {
-		return returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, repository.Window) ([]model.Role, error)); ok {
+		return returnFunc(ctx, subjectID, page)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []model.Role); ok {
-		r0 = returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, repository.Window) []model.Role); ok {
+		r0 = returnFunc(ctx, subjectID, page)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]model.Role)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, repository.Window) error); ok {
+		r1 = returnFunc(ctx, subjectID, page)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1249,11 +1249,12 @@ type MockUserRoleRepo_ListRolesBySubject_Call struct {
 // ListRolesBySubject is a helper method to define mock.On call
 //   - ctx context.Context
 //   - subjectID string
-func (_e *MockUserRoleRepo_Expecter) ListRolesBySubject(ctx any, subjectID any) *MockUserRoleRepo_ListRolesBySubject_Call {
-	return &MockUserRoleRepo_ListRolesBySubject_Call{Call: _e.mock.On("ListRolesBySubject", ctx, subjectID)}
+//   - page repository.Window
+func (_e *MockUserRoleRepo_Expecter) ListRolesBySubject(ctx any, subjectID any, page any) *MockUserRoleRepo_ListRolesBySubject_Call {
+	return &MockUserRoleRepo_ListRolesBySubject_Call{Call: _e.mock.On("ListRolesBySubject", ctx, subjectID, page)}
 }
 
-func (_c *MockUserRoleRepo_ListRolesBySubject_Call) Run(run func(ctx context.Context, subjectID string)) *MockUserRoleRepo_ListRolesBySubject_Call {
+func (_c *MockUserRoleRepo_ListRolesBySubject_Call) Run(run func(ctx context.Context, subjectID string, page repository.Window)) *MockUserRoleRepo_ListRolesBySubject_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -1263,9 +1264,14 @@ func (_c *MockUserRoleRepo_ListRolesBySubject_Call) Run(run func(ctx context.Con
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
+		var arg2 repository.Window
+		if args[2] != nil {
+			arg2 = args[2].(repository.Window)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -1276,7 +1282,7 @@ func (_c *MockUserRoleRepo_ListRolesBySubject_Call) Return(roles []model.Role, e
 	return _c
 }
 
-func (_c *MockUserRoleRepo_ListRolesBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string) ([]model.Role, error)) *MockUserRoleRepo_ListRolesBySubject_Call {
+func (_c *MockUserRoleRepo_ListRolesBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string, page repository.Window) ([]model.Role, error)) *MockUserRoleRepo_ListRolesBySubject_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1345,8 +1351,8 @@ func (_c *MockUserRoleRepo_Revoke_Call) RunAndReturn(run func(ctx context.Contex
 }
 
 // SubjectIDsOfRole provides a mock function for the type MockUserRoleRepo
-func (_mock *MockUserRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64) ([]string, error) {
-	ret := _mock.Called(ctx, roleID)
+func (_mock *MockUserRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64, page repository.Window) ([]string, error) {
+	ret := _mock.Called(ctx, roleID, page)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SubjectIDsOfRole")
@@ -1354,18 +1360,18 @@ func (_mock *MockUserRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint
 
 	var r0 []string
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64) ([]string, error)); ok {
-		return returnFunc(ctx, roleID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64, repository.Window) ([]string, error)); ok {
+		return returnFunc(ctx, roleID, page)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64) []string); ok {
-		r0 = returnFunc(ctx, roleID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64, repository.Window) []string); ok {
+		r0 = returnFunc(ctx, roleID, page)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]string)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, uint64) error); ok {
-		r1 = returnFunc(ctx, roleID)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint64, repository.Window) error); ok {
+		r1 = returnFunc(ctx, roleID, page)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1380,11 +1386,12 @@ type MockUserRoleRepo_SubjectIDsOfRole_Call struct {
 // SubjectIDsOfRole is a helper method to define mock.On call
 //   - ctx context.Context
 //   - roleID uint64
-func (_e *MockUserRoleRepo_Expecter) SubjectIDsOfRole(ctx any, roleID any) *MockUserRoleRepo_SubjectIDsOfRole_Call {
-	return &MockUserRoleRepo_SubjectIDsOfRole_Call{Call: _e.mock.On("SubjectIDsOfRole", ctx, roleID)}
+//   - page repository.Window
+func (_e *MockUserRoleRepo_Expecter) SubjectIDsOfRole(ctx any, roleID any, page any) *MockUserRoleRepo_SubjectIDsOfRole_Call {
+	return &MockUserRoleRepo_SubjectIDsOfRole_Call{Call: _e.mock.On("SubjectIDsOfRole", ctx, roleID, page)}
 }
 
-func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) Run(run func(ctx context.Context, roleID uint64)) *MockUserRoleRepo_SubjectIDsOfRole_Call {
+func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) Run(run func(ctx context.Context, roleID uint64, page repository.Window)) *MockUserRoleRepo_SubjectIDsOfRole_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -1394,9 +1401,14 @@ func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) Run(run func(ctx context.Conte
 		if args[1] != nil {
 			arg1 = args[1].(uint64)
 		}
+		var arg2 repository.Window
+		if args[2] != nil {
+			arg2 = args[2].(repository.Window)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -1407,7 +1419,7 @@ func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) Return(strings []string, err e
 	return _c
 }
 
-func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) RunAndReturn(run func(ctx context.Context, roleID uint64) ([]string, error)) *MockUserRoleRepo_SubjectIDsOfRole_Call {
+func (_c *MockUserRoleRepo_SubjectIDsOfRole_Call) RunAndReturn(run func(ctx context.Context, roleID uint64, page repository.Window) ([]string, error)) *MockUserRoleRepo_SubjectIDsOfRole_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1889,8 +1901,8 @@ func (_c *MockUserGrantRepo_Grant_Call) RunAndReturn(run func(ctx context.Contex
 }
 
 // ListActiveBySubject provides a mock function for the type MockUserGrantRepo
-func (_mock *MockUserGrantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time) ([]model.UserGrant, error) {
-	ret := _mock.Called(ctx, subjectID, now)
+func (_mock *MockUserGrantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time, page repository.Window) ([]model.UserGrant, error) {
+	ret := _mock.Called(ctx, subjectID, now, page)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ListActiveBySubject")
@@ -1898,18 +1910,18 @@ func (_mock *MockUserGrantRepo) ListActiveBySubject(ctx context.Context, subject
 
 	var r0 []model.UserGrant
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, time.Time) ([]model.UserGrant, error)); ok {
-		return returnFunc(ctx, subjectID, now)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, time.Time, repository.Window) ([]model.UserGrant, error)); ok {
+		return returnFunc(ctx, subjectID, now, page)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, time.Time) []model.UserGrant); ok {
-		r0 = returnFunc(ctx, subjectID, now)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, time.Time, repository.Window) []model.UserGrant); ok {
+		r0 = returnFunc(ctx, subjectID, now, page)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]model.UserGrant)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, time.Time) error); ok {
-		r1 = returnFunc(ctx, subjectID, now)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, time.Time, repository.Window) error); ok {
+		r1 = returnFunc(ctx, subjectID, now, page)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1925,11 +1937,12 @@ type MockUserGrantRepo_ListActiveBySubject_Call struct {
 //   - ctx context.Context
 //   - subjectID string
 //   - now time.Time
-func (_e *MockUserGrantRepo_Expecter) ListActiveBySubject(ctx any, subjectID any, now any) *MockUserGrantRepo_ListActiveBySubject_Call {
-	return &MockUserGrantRepo_ListActiveBySubject_Call{Call: _e.mock.On("ListActiveBySubject", ctx, subjectID, now)}
+//   - page repository.Window
+func (_e *MockUserGrantRepo_Expecter) ListActiveBySubject(ctx any, subjectID any, now any, page any) *MockUserGrantRepo_ListActiveBySubject_Call {
+	return &MockUserGrantRepo_ListActiveBySubject_Call{Call: _e.mock.On("ListActiveBySubject", ctx, subjectID, now, page)}
 }
 
-func (_c *MockUserGrantRepo_ListActiveBySubject_Call) Run(run func(ctx context.Context, subjectID string, now time.Time)) *MockUserGrantRepo_ListActiveBySubject_Call {
+func (_c *MockUserGrantRepo_ListActiveBySubject_Call) Run(run func(ctx context.Context, subjectID string, now time.Time, page repository.Window)) *MockUserGrantRepo_ListActiveBySubject_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -1943,10 +1956,15 @@ func (_c *MockUserGrantRepo_ListActiveBySubject_Call) Run(run func(ctx context.C
 		if args[2] != nil {
 			arg2 = args[2].(time.Time)
 		}
+		var arg3 repository.Window
+		if args[3] != nil {
+			arg3 = args[3].(repository.Window)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -1957,14 +1975,14 @@ func (_c *MockUserGrantRepo_ListActiveBySubject_Call) Return(userGrants []model.
 	return _c
 }
 
-func (_c *MockUserGrantRepo_ListActiveBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string, now time.Time) ([]model.UserGrant, error)) *MockUserGrantRepo_ListActiveBySubject_Call {
+func (_c *MockUserGrantRepo_ListActiveBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string, now time.Time, page repository.Window) ([]model.UserGrant, error)) *MockUserGrantRepo_ListActiveBySubject_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // ListBySubject provides a mock function for the type MockUserGrantRepo
-func (_mock *MockUserGrantRepo) ListBySubject(ctx context.Context, subjectID string) ([]model.UserGrant, error) {
-	ret := _mock.Called(ctx, subjectID)
+func (_mock *MockUserGrantRepo) ListBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.UserGrant, error) {
+	ret := _mock.Called(ctx, subjectID, page)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ListBySubject")
@@ -1972,18 +1990,18 @@ func (_mock *MockUserGrantRepo) ListBySubject(ctx context.Context, subjectID str
 
 	var r0 []model.UserGrant
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) ([]model.UserGrant, error)); ok {
-		return returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, repository.Window) ([]model.UserGrant, error)); ok {
+		return returnFunc(ctx, subjectID, page)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) []model.UserGrant); ok {
-		r0 = returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, repository.Window) []model.UserGrant); ok {
+		r0 = returnFunc(ctx, subjectID, page)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]model.UserGrant)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = returnFunc(ctx, subjectID)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, repository.Window) error); ok {
+		r1 = returnFunc(ctx, subjectID, page)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1998,11 +2016,12 @@ type MockUserGrantRepo_ListBySubject_Call struct {
 // ListBySubject is a helper method to define mock.On call
 //   - ctx context.Context
 //   - subjectID string
-func (_e *MockUserGrantRepo_Expecter) ListBySubject(ctx any, subjectID any) *MockUserGrantRepo_ListBySubject_Call {
-	return &MockUserGrantRepo_ListBySubject_Call{Call: _e.mock.On("ListBySubject", ctx, subjectID)}
+//   - page repository.Window
+func (_e *MockUserGrantRepo_Expecter) ListBySubject(ctx any, subjectID any, page any) *MockUserGrantRepo_ListBySubject_Call {
+	return &MockUserGrantRepo_ListBySubject_Call{Call: _e.mock.On("ListBySubject", ctx, subjectID, page)}
 }
 
-func (_c *MockUserGrantRepo_ListBySubject_Call) Run(run func(ctx context.Context, subjectID string)) *MockUserGrantRepo_ListBySubject_Call {
+func (_c *MockUserGrantRepo_ListBySubject_Call) Run(run func(ctx context.Context, subjectID string, page repository.Window)) *MockUserGrantRepo_ListBySubject_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -2012,9 +2031,14 @@ func (_c *MockUserGrantRepo_ListBySubject_Call) Run(run func(ctx context.Context
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
+		var arg2 repository.Window
+		if args[2] != nil {
+			arg2 = args[2].(repository.Window)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -2025,7 +2049,7 @@ func (_c *MockUserGrantRepo_ListBySubject_Call) Return(userGrants []model.UserGr
 	return _c
 }
 
-func (_c *MockUserGrantRepo_ListBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string) ([]model.UserGrant, error)) *MockUserGrantRepo_ListBySubject_Call {
+func (_c *MockUserGrantRepo_ListBySubject_Call) RunAndReturn(run func(ctx context.Context, subjectID string, page repository.Window) ([]model.UserGrant, error)) *MockUserGrantRepo_ListBySubject_Call {
 	_c.Call.Return(run)
 	return _c
 }

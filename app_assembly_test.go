@@ -156,3 +156,22 @@ func TestAssembly_EnableTenantScope_PropagatesToServices(t *testing.T) {
 	_, err = app.Roles().Create(context.Background(), core.AuthorizationContext{SubjectID: "op"}, "c", "n", "")
 	require.ErrorIs(t, err, core.ErrTenantRequired, "空租户 operator 必须被管理服务拒绝")
 }
+
+func TestNew_ReleaseDefaults(t *testing.T) {
+	// Arrange
+	db := &gorm.DB{}
+	// Act
+	app, err := rbac.New(rbac.WithDB(db))
+	// Assert
+	require.NoError(t, err)
+	require.False(t, app.TenancyEnabled())
+	require.False(t, app.OutboxEnabled())
+	_, err = app.OutboxStatus(context.Background())
+	require.ErrorIs(t, err, rbac.ErrInvalidOption)
+	_, err = app.Roles().Create(context.Background(), core.AuthorizationContext{}, "no_operator", "No operator", "")
+	require.ErrorIs(t, err, rbac.ErrInvalidSubjectID)
+	for _, name := range []string{"bad:prefix", "bad space", "default"} {
+		_, err = rbac.New(rbac.WithDB(db), rbac.WithCacheNamespace(name))
+		require.ErrorIs(t, err, rbac.ErrInvalidOption)
+	}
+}

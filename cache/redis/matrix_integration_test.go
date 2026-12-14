@@ -1,6 +1,6 @@
 // 失效矩阵发布门禁（§9.1/§9.2/§9.3 + 外部审核问题 1/2）。
 //
-// 十二行场景全部在真实 MySQL + 真实 Redis 上端到端验证（非 miniredis——
+// 十四行场景全部在真实 MySQL + 真实 Redis 上端到端验证（非 miniredis——
 // 淘汰、故障注入、恢复语义需要真实实例行为）。CI 集成 job 每次运行；
 // 发布（release workflow 的 verify job）同样以此为门禁。
 //
@@ -18,6 +18,7 @@ import (
 	"github.com/animacaeli/go-rbac"
 	rediscache "github.com/animacaeli/go-rbac/cache/redis"
 	"github.com/animacaeli/go-rbac/core"
+	"github.com/animacaeli/go-rbac/modules/tenant"
 	"github.com/animacaeli/go-rbac/registry"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -321,16 +322,66 @@ func (s *MatrixSuite) TestRow10_ConcurrentRoleEdits_Consistent() {
 	s.Contains([]string{"user:list", "order:export"}, perms[0])
 }
 
-// 行 11：租户 A 查询/操作租户 B → 必须拒绝（引用 tenant 模块套件的完整覆盖；
-// 本门禁行以 Simple 模式下不存在租户语义为前提的占位断言，完整断言见
-// modules/tenant TestIsolationSuite —— CI 同 job 运行，视为同一门禁）。
-func (s *MatrixSuite) TestRow11_CrossTenant_Rejected() {
-	s.T().Skip("完整断言位于 modules/tenant TestIsolationSuite（同一 CI 门禁运行）")
+// tenantGate 在独立库执行租户迁移，不改变其它矩阵行使用的单租户结构。
+func (s *MatrixSuite) tenantGate() (*rbac.App, *tenant.Module) {
+	const name = "go_rbac_matrix_tenant_test"
+	s.Require().NoError(s.db.Exec("CREATE DATABASE IF NOT EXISTS " + name + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci").Error)
+	db, err := gorm.Open(mysql.Open(swapDatabase(os.Getenv("RBAC_TEST_MYSQL_DSN"), name)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	s.Require().NoError(err)
+	sqlDB, err := db.DB()
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = sqlDB.Close() })
+	m := tenant.New(tenant.WithGlobalSubjectIDs())
+	a, err := rbac.New(rbac.WithDB(db), rbac.WithCache(rediscache.New(s.rdb)), rbac.WithModules(m), rbac.WithCacheNamespace("matrix"))
+	s.Require().NoError(err)
+	s.Require().NoError(a.Migrate(s.ctx))
+	return a, m
 }
 
-// 行 12：平台超管与租户超管边界 —— 同上，位于 tenant 套件。
+// 行 11：同名主体已有缓存时，租户 B 不能读取或绑定租户 A 的角色。
+func (s *MatrixSuite) TestRow11_CrossTenant_Rejected() {
+	// Arrange
+	a, m := s.tenantGate()
+	s.Require().NoError(m.SeedSuperAdminInTenant(s.ctx, "acme", "row11"))
+	ac := core.AuthorizationContext{TenantID: "acme", SubjectID: "row11"}
+	beta := core.AuthorizationContext{TenantID: "beta", SubjectID: "row11"}
+	ok, err := a.Authorizer().HasPermission(s.ctx, ac, "user:list")
+	s.Require().NoError(err)
+	s.Require().True(ok)
+	role, err := a.Roles().Create(s.ctx, ac, "gate_"+strconv.FormatInt(time.Now().UnixNano(), 10), "Gate", "")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(a.Roles().Delete(s.ctx, ac, role.ID)) })
+	// Act
+	ok, err = a.Authorizer().HasPermission(s.ctx, beta, "user:list")
+	// Assert
+	s.NoError(err)
+	s.False(ok)
+	s.ErrorIs(a.UserRoles().Assign(s.ctx, beta, "row11", role.ID), rbac.ErrRoleNotFound)
+	_, err = a.Roles().Get(core.ContextWithTenant(s.ctx, "beta"), role.ID)
+	s.ErrorIs(err, rbac.ErrRoleNotFound)
+}
+
+// 行 12：租户超管仅本域生效，显式启用的全局身份可以跨域。
 func (s *MatrixSuite) TestRow12_SuperAdminBoundaries() {
-	s.T().Skip("完整断言位于 modules/tenant TestIsolationSuite（同一 CI 门禁运行）")
+	// Arrange
+	a, m := s.tenantGate()
+	s.Require().NoError(m.SeedSuperAdminInTenant(s.ctx, "acme", "row12-local"))
+	s.Require().NoError(a.SeedSuperAdmin(s.ctx, "row12-platform"))
+	// Act + Assert
+	for _, subject := range []core.SubjectID{"row12-local", "row12-platform"} {
+		for _, domain := range []string{"acme", "beta"} {
+			ac := core.AuthorizationContext{SubjectID: subject, TenantID: domain}
+			want := domain == "acme" || subject == "row12-platform"
+			for range 2 {
+				ok, err := a.Authorizer().HasPermission(s.ctx, ac, "user:list")
+				s.NoError(err)
+				s.Equal(want, ok)
+			}
+			platform, err := a.IsPlatformAdministrator(s.ctx, ac)
+			s.NoError(err)
+			s.Equal(subject == "row12-platform", platform)
+		}
+	}
 }
 
 // P1-1 专项（外部审核第三轮）：多实例并发恢复。

@@ -155,6 +155,11 @@ func (m *Module) SetRoleScope(ctx context.Context, operator core.AuthorizationCo
 		if !core.ValidTenantID(operator.TenantID) {
 			return fmt.Errorf("%w: %q", core.ErrInvalidTenantID, operator.TenantID)
 		}
+	} else if operator.TenantID != "" {
+		return core.ErrTenantNotSupported
+	}
+	if operator.SubjectID.IsEmpty() || len(operator.SubjectID) > model.SubjectIDMaxLength {
+		return core.ErrInvalidSubjectID
 	}
 	ctx = core.ContextWithTenant(ctx, operator.TenantID)
 
@@ -217,8 +222,11 @@ func (m *Module) requireRoleInScope(ctx context.Context, roleID uint64) error {
 	q := m.db().WithContext(ctx).Table("rbac_roles").Where("id = ?", roleID)
 	if m.app.TenancyEnabled() {
 		tenant, ok := core.TenantFromContext(ctx)
-		if !ok {
-			return fmt.Errorf("rbac/modules/datascope: tenant scope missing in context (fail closed)")
+		if !ok || tenant == "" {
+			return core.ErrTenantRequired
+		}
+		if !core.ValidTenantID(tenant) {
+			return core.ErrInvalidTenantID
 		}
 		q = q.Where("tenant_id = ?", tenant)
 	}

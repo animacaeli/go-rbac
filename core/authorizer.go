@@ -329,7 +329,8 @@ func (s *AuthorizationService) loadOnce(ctx context.Context, ac AuthorizationCon
 	// Simple 模式（NoopCache）：无缓存即无生成键语义——直接回源数据库，
 	// 不走计数器协议（否则每次鉴权额外 +4 次权威计数器查询，Simple 模式
 	// 的性能契约是"仅原有聚合查询"）。
-	if isNoopCache(s.cch) {
+	// 事务内读取不能经并发回源共享未提交状态，也不写入外部缓存。
+	if isNoopCache(s.cch) || delivery.From[Event](ctx) != nil {
 		set, isSuper, err := s.loadFromDB(ctx, ac)
 		if err != nil {
 			return loaded{}, false, false, err
@@ -676,7 +677,10 @@ func (s *AuthorizationService) checkAdmin(ctx context.Context, ac AuthorizationC
 			return false, ErrSubjectInactive
 		}
 	}
-	ok, err := s.repo.HasBuiltinSuperAdminRole(ContextWithTenant(ctx, scope), ac.SubjectID.String())
+	if s.tenantRequired && scope == "" {
+		ctx = repository.WithPlatform(ctx)
+	}
+	ok, err := s.repo.HasBuiltinSuperAdminRole(ctx, ac.SubjectID.String())
 	if err != nil {
 		return false, fmt.Errorf("rbac: check super administrator: %w", err)
 	}

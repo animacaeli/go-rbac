@@ -366,7 +366,7 @@ func (s *IntegrationSuite) TestTemplateModule_CreateFromTemplateCopiesSnapshot()
 	}
 	s.ElementsMatch([]string{"user:list", "user:delete"}, codes)
 
-	// 幂等重跑：角色已存在 → 对齐权限快照，不报错。
+	// 幂等重跑只接受未发生变化的角色。
 	_, err = s.tpl.CreateFromTemplate(ctx, admin, "ops_tpl", "ops_from_tpl", "运营-模板创建")
 	s.Require().NoError(err)
 
@@ -374,6 +374,22 @@ func (s *IntegrationSuite) TestTemplateModule_CreateFromTemplateCopiesSnapshot()
 	notHolder := core.AuthorizationContext{SubjectID: "60001"}
 	_, err = s.tpl.CreateFromTemplate(ctx, notHolder, "ops_tpl", "ops_hijack", "越权")
 	s.ErrorIs(err, core.ErrGrantorPermissionDenied)
+	_, err = s.app.Roles().FindByCode(ctx, "ops_hijack")
+	s.ErrorIs(err, rbac.ErrRoleNotFound)
+	logs, err := audit.NewQuery(s.audit).List(ctx, audit.Filter{Subject: "ops_hijack"})
+	s.NoError(err)
+	s.Empty(logs)
+	s.Require().NoError(s.app.Roles().SetPermissions(ctx, admin, role.ID, []string{"user:list"}))
+	_, err = s.tpl.CreateFromTemplate(ctx, admin, "ops_tpl", "ops_from_tpl", "运营-模板创建")
+	s.ErrorIs(err, rbac.ErrRoleCodeExists)
+	perms, err = s.app.Roles().PermissionsOfRole(ctx, role.ID)
+	s.Require().NoError(err)
+	s.Len(perms, 1)
+	s.ErrorIs(s.tpl.ApplyToRole(ctx, notHolder, "ops_tpl", role.ID), rbac.ErrGrantorPermissionDenied)
+	s.Require().NoError(s.tpl.ApplyToRole(ctx, admin, "ops_tpl", role.ID))
+	perms, err = s.app.Roles().PermissionsOfRole(ctx, role.ID)
+	s.NoError(err)
+	s.Len(perms, 2)
 }
 
 func (s *IntegrationSuite) TestPermissionService_DisableIncrementsEpoch() {

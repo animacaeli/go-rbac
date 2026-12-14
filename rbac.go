@@ -6,13 +6,14 @@
 //	    rbac.WithDB(db),
 //	    rbac.WithPermissionRegistry(registry),
 //	)
+//	if err != nil { panic(err) }
 //	if err := app.Migrate(ctx); err != nil { panic(err) }
 //	if _, err := app.SyncPermissions(ctx); err != nil { panic(err) }
 //
 //	guard := ginadapter.New(app.Authorizer(), resolver)
 //	api.GET("/users", guard.Require("user:list"), handler)
 //
-// 设计文档：docs/go-rbac-design.md（v0.4.0-design 定稿）。
+// v1 接入约定和升级步骤见 docs/upgrade-v1.md。
 package rbac
 
 import (
@@ -34,6 +35,7 @@ var ErrInvalidOption = errors.New("rbac: invalid option")
 // Repository 接口保持内部）。
 var (
 	// 授权路径。
+	ErrInvalidPage          = core.ErrInvalidPage
 	ErrInvalidSubjectID     = core.ErrInvalidSubjectID
 	ErrSubjectInactive      = core.ErrSubjectInactive
 	ErrTenantNotSupported   = core.ErrTenantNotSupported
@@ -70,6 +72,10 @@ var (
 // 公开数据形状的类型别名：底层类型位于 internal（§3.4），别名让外部
 // 可以命名与构造，而无法实现存储接口。
 type (
+	// PageRequest 与 Page 用于有界分页查询。
+	PageRequest = core.PageRequest
+	Page[T any] = core.Page[T]
+
 	// RoleFilter 是角色列表过滤条件（App.Roles().List 的入参形状）。
 	RoleFilter = repository.RoleFilter
 

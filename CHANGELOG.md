@@ -2,12 +2,33 @@
 
 本项目的所有显著变更记录在此。
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
-版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)（pre-1.0 阶段
-`0.x`：次版本号递增代表功能性变更，可能包含不兼容的 API 调整）。
+版本遵循 [语义化版本](https://semver.org/lang/zh-CN/)。从 v1.0.0 开始，业务接入的稳定接口在同一主版本内保持兼容。
 
 ## [Unreleased]
 
 （无）
+
+## [1.0.0] - 2026-12-15
+
+首个稳定版本。Go 模块路径保持为 `github.com/animacaeli/go-rbac`。升级前请阅读 [v1 升级与生产接入](https://github.com/animacaeli/go-rbac/blob/v1.0.0/docs/upgrade-v1.md)。
+
+### 主要变化
+
+- 角色模板创建和权限复制同事务提交。创建失败不会遗留空角色。重复创建时，若角色已变化，返回 `ErrRoleCodeExists`。独立授权后可用 `ApplyToRole` 明确替换权限。
+- 新增角色成员、主体角色和额外授权分页接口。使用 `PageRequest`、`HasMore` 和 `NextOffset` 读取超过 1,000 条的列表。
+- 管理写入要求非空、长度合法的操作者标识。多租户读操作拒绝空域和无效租户。示例服务默认只监听本机。
+- CI 和发版均验证 MySQL 8.0、8.4 与 Redis 7，集成测试跳过或关键套件缺失会阻止发布。
+
+### 从 v0.5.x 升级
+
+- 多租户默认隔离主体。仅统一身份系统可启用 `tenant.WithGlobalSubjectIDs()`。跨租户审计需提供经认证的平台操作人。
+- 先执行迁移，启动时运行 `CheckSchema`。审计模块增加唯一事件 ID。使用 Redis 时按数据库隔离缓存命名空间，避免新旧实例混用缓存。
+- 默认保留直接查询数据库的 Simple 模式。可选 `WithOutbox()` 为审计和缓存同步提供事务补偿，需要另行安排 `ProcessOutbox` 任务。
+- 已覆盖从 v0.5.0 升级、重复迁移、并发编辑、停用后撤销、投递失败与重启恢复。v0.7.0 用户本次无需额外 DDL。
+
+```bash
+go get github.com/animacaeli/go-rbac@v1.0.0
+```
 
 ## [0.7.0] - 2026-12-15
 

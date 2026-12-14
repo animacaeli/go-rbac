@@ -425,25 +425,25 @@ func (x userRoleRepo) ListBySubject(ctx context.Context, subjectID string) ([]mo
 	return urs, nil
 }
 
-func (x userRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string) ([]model.Role, error) {
+func (x userRoleRepo) ListRolesBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.Role, error) {
 	var roles []model.Role
 	if err := x.r.writer(ctx).
 		Joins("JOIN rbac_user_roles ur ON ur.role_id = rbac_roles.id").
 		Where("ur.subject_id = ?", subjectID).
 		Order("rbac_roles.id ASC").
-		Limit(resultHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Find(&roles).Error; err != nil {
 		return nil, err
 	}
 	return roles, nil
 }
 
-func (x userRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64) ([]string, error) {
+func (x userRoleRepo) SubjectIDsOfRole(ctx context.Context, roleID uint64, page repository.Window) ([]string, error) {
 	var ids []string
 	if err := x.r.writer(ctx).
 		Model(&model.UserRole{}).
 		Where("role_id = ?", roleID).
-		Limit(resultHardLimit).
+		Order("subject_id ASC").Offset(page.Offset).Limit(page.Limit).
 		Pluck("subject_id", &ids).Error; err != nil {
 		return nil, err
 	}
@@ -617,24 +617,24 @@ func (x userGrantRepo) FindActive(ctx context.Context, subjectID string, permiss
 	return &g, nil
 }
 
-func (x userGrantRepo) ListBySubject(ctx context.Context, subjectID string) ([]model.UserGrant, error) {
+func (x userGrantRepo) ListBySubject(ctx context.Context, subjectID string, page repository.Window) ([]model.UserGrant, error) {
 	var grants []model.UserGrant
 	if err := x.r.writer(ctx).
 		Where("subject_id = ?", subjectID).
 		Order("id DESC").
-		Limit(resultHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Find(&grants).Error; err != nil {
 		return nil, err
 	}
 	return grants, nil
 }
 
-func (x userGrantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time) ([]model.UserGrant, error) {
+func (x userGrantRepo) ListActiveBySubject(ctx context.Context, subjectID string, now time.Time, page repository.Window) ([]model.UserGrant, error) {
 	var grants []model.UserGrant
 	if err := x.r.writer(ctx).
 		Where("subject_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", subjectID, now).
 		Order("id DESC").
-		Limit(resultHardLimit).
+		Offset(page.Offset).Limit(page.Limit).
 		Find(&grants).Error; err != nil {
 		return nil, err
 	}

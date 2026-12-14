@@ -162,7 +162,7 @@ func main() {
 
 	addr := os.Getenv("RBAC_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
 	}
 	slog.Info("gin-basic listening", "addr", addr)
 	if err := r.Run(addr); err != nil {

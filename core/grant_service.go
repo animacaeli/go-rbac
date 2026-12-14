@@ -138,7 +138,7 @@ func (s *GrantService) List(ctx context.Context, subjectID string) ([]model.User
 	if err := validateSubject(subjectID); err != nil {
 		return nil, err
 	}
-	return s.deps.Grants.ListBySubject(ctx, subjectID)
+	return s.deps.Grants.ListBySubject(ctx, subjectID, repository.Window{Limit: maxPageSize})
 }
 
 // ListActive 返回用户未撤销且未到期的授权。
@@ -146,7 +146,7 @@ func (s *GrantService) ListActive(ctx context.Context, subjectID string) ([]mode
 	if err := validateSubject(subjectID); err != nil {
 		return nil, err
 	}
-	return s.deps.Grants.ListActiveBySubject(ctx, subjectID, time.Now().UTC())
+	return s.deps.Grants.ListActiveBySubject(ctx, subjectID, time.Now().UTC(), repository.Window{Limit: maxPageSize})
 }
 
 // resolveEnabledPermission 解析权限码：Registry 已注册 + 数据库启用。

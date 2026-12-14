@@ -2,33 +2,34 @@
 
 面向 Go Web 后台项目的模块化 RBAC 权限基础设施库。
 
-**基础权限能力开箱即用，高级功能按需启用，业务项目无需重复实现权限管理基础设施。**
+**v1.0.0** · [升级与生产接入](docs/upgrade-v1.md) · [版本记录](CHANGELOG.md)
+
+依赖 Go 1.26+ 和 MySQL 8.0 或 8.4。默认直接查询数据库，Redis 7 按需启用。
 
 - 经典 RBAC 模型：User → Role → Permission，多角色权限取并集，支持用户额外授权（含到期与撤销）
-- 框架解耦：核心授权逻辑不绑定任何 Web 框架；提供 Gin 适配器（Fiber / Echo 按需扩展）
-- 默认拒绝、失败关闭：无权限即拒绝；数据库 / 缓存 / 身份解析异常一律不得放行
+- 身份无法验证、没有权限或权限无法确认时拒绝请求。Redis 读取异常时按数据库判定。
 - 版本化 SQL 迁移（`io/fs` embed + `schema_migrations`），幂等可重复执行
 - **权限缓存（§6）**：版本号 + 全局 epoch 两级失效、写前复核、singleflight 击穿防护；
   不使用 Redis 也可正常运行（默认 NoopCache），Redis 适配器开箱即用
 - 授权变更审计（Audit 模块）、角色模板（Template 模块）、菜单（Menu 模块）、
   数据权限（DataScope 模块）、多租户隔离（Tenant 模块）按需启用
 - 适配器：Gin 与 net/http（标准库零依赖），核心不绑定任何框架
-- 设计文档：[docs/go-rbac-design.md](docs/go-rbac-design.md)（v0.4.0-design 定稿）
+- [历史设计文档](docs/go-rbac-design.md) 供理解设计取舍，当前行为见 [v1 接入约定](docs/upgrade-v1.md)
 
 ## 快速开始（Gin）
 
 ```bash
 docker compose up -d   # 可选：本地起一个 MySQL 8
-go get github.com/animacaeli/go-rbac
+go get github.com/animacaeli/go-rbac@v1.0.0
 ```
 
 ```go
 // 1. 声明业务权限（权限码格式：模块:操作，仅小写字母/数字/下划线/冒号）
 permissions := registry.NewRegistry()
-permissions.Register(
+if err := permissions.Register(
     registry.New("user:list", "用户列表", "用户管理"),
     registry.New("order:export", "导出订单", "订单管理"),
-)
+); err != nil { return err }
 
 // 2. 组装（New 无副作用：不迁移、不触库）
 app, err := rbac.New(
@@ -36,12 +37,13 @@ app, err := rbac.New(
     rbac.WithPermissionRegistry(permissions), // 可选
     // rbac.WithSubjectStatusChecker(...),    // 可选：账号状态检查
 )
-// 3. 显式迁移 + 权限同步（幂等）
-err = app.Migrate(ctx)
-_, err = app.SyncPermissions(ctx)
+if err != nil { return err }
+// 3. 可信初始化流程。生产服务集中迁移后只需调用 CheckSchema
+if err := app.Migrate(ctx); err != nil { return err }
+if _, err := app.SyncPermissions(ctx); err != nil { return err }
 
 // 4. 超管种子（唯一入口：管理接口不可授予超管角色）
-err = app.SeedSuperAdmin(ctx, "10001")
+if err := app.SeedSuperAdmin(ctx, "10001"); err != nil { return err }
 
 // 5. 路由只声明权限码
 guard := ginadapter.New(app.Authorizer(), mySubjectResolver)
@@ -49,11 +51,11 @@ api.GET("/users", guard.Require("user:list"), userController.List)
 api.GET("/orders/export", guard.Require("order:export"), orderController.Export)
 
 // 6. 启动期交叉校验：拼写错误直接启动失败，而非运行时永远 403
-err = app.ValidatePermissionCodes(guard.DeclaredCodes()...)
+return app.ValidatePermissionCodes(guard.DeclaredCodes()...)
 ```
 
 业务项目只需要提供：用户认证、身份解析器（`core.SubjectResolver`）、权限声明、数据库。
-完整可运行示例见 [examples/gin-basic](examples/gin-basic)。
+完整可运行示例见 [examples/gin-basic](examples/gin-basic)。示例只在本机演示，使用请求头模拟身份。生产环境必须从认证结果取得主体 ID 和租户归属。
 
 ```bash
 export RBAC_DSN='root:rootpass@tcp(127.0.0.1:3306)/go_rbac?parseTime=true&loc=UTC&charset=utf8mb4'
@@ -84,6 +86,11 @@ expiry := time.Now().Add(24 * time.Hour)
 app.Grants().Grant(ctx, operator, "10001", "order:export", &expiry, "临时项目需要")
 app.Grants().Revoke(ctx, operator, "10001", "order:export")
 ```
+
+批量查询可用 `UserRoles().ListSubjectsPage`、`ListRolesPage` 和
+`Grants().ListPage`、`ListActivePage`。传入 `rbac.PageRequest{Limit: 100}`，
+使用 `Items` 获取结果，只有 `HasMore` 为真时才按 `NextOffset` 继续查询。
+默认页长 100，上限 1,000。旧的非分页列表最多返回 1,000 条。
 
 **授权者持权约束（默认开启，§2.2）**：授权者必须持有拟授予的权限，超级管理员除外。
 该约束阻止权限越权扩散，可用 `rbac.WithGrantorConstraint(false)` 关闭。
@@ -182,28 +189,34 @@ import (
     "github.com/animacaeli/go-rbac/modules/template"
 )
 
+auditModule := audit.New()
+tplModule := template.New(template.Define(
+    "ops_lead", "运营主管", "用户与订单管理", "user:list", "order:export",
+))
 app, err := rbac.New(
     rbac.WithDB(db),
     rbac.WithPermissionRegistry(permissions),
-    rbac.WithModules(
-        audit.New(), // 授权变更审计（rbac_audit_logs，随 Migrate 自动建表）
-        template.New( // 角色模板：Snapshot/Copy 模式
-            template.Define("ops_lead", "运营主管", "用户与订单管理",
-                "user:list", "order:list", "order:export"),
-        ),
-    ),
+    rbac.WithModules(auditModule, tplModule),
 )
-// 模板创建角色（复制当前模板权限快照，后续模板变化不影响已创建角色）：
+if err != nil { return err }
+// 在可信初始化流程完成迁移与权限同步，并由管理入口校验权限后调用
 role, err := tplModule.CreateFromTemplate(ctx, operator, "ops_lead", "ops_42", "运营主管-42")
-// 审计查询（需 rbac:audit:read 权限保护）：
-logs, err := audit.NewQuery(auditModule).List(ctx, audit.Filter{Operator: "10001"})
+if err != nil { return err }
+logs, err := audit.NewQuery(auditModule).List(ctx, audit.Filter{Subject: role.Code})
 ```
 
-Audit 提供两档失败策略，注意二者**不是**同一保证：
+模板创建与权限复制同事务提交。已有角色完全匹配时重复创建会返回原角色。
+若角色发生变化，返回 `ErrRoleCodeExists` 并保留已有权限。需要覆盖时，
+先单独授权、展示差异，再执行 `tplModule.ApplyToRole(ctx, operator, "ops_lead", role.ID)`。
 
-| 策略 | 行为 | 保证 |
-|---|---|---|
-| Strict（默认） | 审计写入失败 → 操作返回 `ErrAuditFailedAfterCommit` | 投递失败可见、可告警；**不是**### 事务投递与故障恢复（v0.7 起可选）
+未启用 Outbox 时，可选择以下审计失败策略。
+
+| 策略 | 失败时的行为 |
+|---|---|
+| Strict（默认） | 操作返回 `ErrAuditFailedAfterCommit`。业务数据已提交，审计可能缺失。 |
+| LogOnly | 仅记录错误日志，调用方不会收到审计投递失败提示。 |
+
+### 事务投递与故障恢复（v0.7 起可选）
 
 ```go
 auditMod := audit.New()
@@ -309,8 +322,8 @@ ctx = core.ContextWithTenant(ctx, tenantID)
 ## 数据库
 
 - MySQL 8.0+ / InnoDB / `utf8mb4_0900_ai_ci`；`DATETIME(3)` + 应用层 UTC
-- 五张核心表：`rbac_roles` / `rbac_permissions` / `rbac_user_roles` /
-  `rbac_role_permissions` / `rbac_user_grants`（v1 冻结稿，见设计文档 §5.2）
+- 六张核心表：`rbac_roles` / `rbac_permissions` / `rbac_user_roles` /
+  `rbac_role_permissions` / `rbac_user_grants` / `rbac_counters`。版本记录由 `schema_migrations` 保存。
 - 表前缀固定 `rbac_`；核心表初始无 tenant_id，启用 tenant 模块后由迁移 0001 加列并重建唯一键（§5.5），核心的授权域/缓存域自 Phase 1 起已按 scope 预留
 - `app.Migrate(ctx)` 执行 Core → 扩展模块注册顺序的版本化迁移；生产环境建议在发布流程统一执行
 - 迁移器在单连接上持有 MySQL `GET_LOCK`（多实例并发启动自动串行化），
@@ -319,23 +332,22 @@ ctx = core.ContextWithTenant(ctx, tenantID)
 
 ### 操作重试语义分级
 
-收到 `ErrInvalidationFailedAfterCommit` 后重试同一操作的正确性因操作而异：
+收到 `ErrInvalidationFailedAfterCommit` 或 `ErrAuditFailedAfterCommit` 时，业务数据已提交。
+先用 `errors.Is` 检查 `ErrOutboxPending`。有待确认任务时，只重试投递。未启用 Outbox 时按下表核对。
 
-| 操作 | 重试语义 |
+| 操作 | 处理建议 |
 |---|---|
-| SetPermissions / SetStatus / Assign / AssignBatch | **幂等**：重试安全，结果一致 |
-| Grant | 非幂等但安全：撤销旧行+插入新行——重试增加历史记录与审计事件条数，授权结果一致 |
-| Revoke（额外授权撤销） | 首次可能已成功（错误仅来自失效同步）→ 重试返回 `ErrGrantNotFound` 即表示此前已生效 |
-| Create / Delete（角色） | **不可盲目重试**：变更已提交时 Create 返回 `ErrRoleCodeExists`、Delete 返回 `ErrRoleNotFound`；收到 `ErrAuditFailedAfterCommit` 应按"已生效但审计缺失"处理 |
+| SetPermissions / SetStatus / Assign / AssignBatch | 核对当前状态及后续变更后决定是否重试。重复设置相同状态可修复缓存版本。 |
+| Grant | 重放会更新历史记录和审计条数，先核对有效期及现有授权。 |
+| Revoke | 撤销额外授权时，`ErrGrantNotFound` 表示没有可撤销的记录。仍需检查返回错误是否含同步失败。 |
+| Create / Delete | 按业务标识核对目标状态，避免重复创建或删除。 |
 
 未启用 Outbox 时，审计失败需要独立处置，重复调用无法重建原始审计历史。启用时请仅补投原任务。
 
 ## 管理接口安全责任边界
 
-`app.Roles() / UserRoles() / Grants() / Permissions()` 的服务方法**不鉴权
-operator**——不检查调用者是否持有 `rbac:*` 管理权限（服务只执行业务规则：
-授权者持权约束、内置保护等）。所有调用方（HTTP 接口、内部 Job、CLI）必须
-先自行完成调用者授权，例如：
+管理服务校验操作人标识、租户、持权约束及内置角色保护，部分全局操作还会复核平台管理员身份。
+所有入口（HTTP、任务、CLI）必须先校验调用者是否持有对应的 `rbac:*` 管理权限。
 
 ```go
 api.POST("/admin/roles", guard.Require("rbac:role:create"), roleHandler.Create)
@@ -379,8 +391,7 @@ request context，内部 Job 需自行 `core.ContextWithTenant`，缺失即 fail
       CUSTOM 数据范围与 Outbox 评估（结论见 [docs/phase3-evaluation.md](docs/phase3-evaluation.md)，
       CUSTOM 仍延后，事务投递已在 v0.7 提供）
 - [x] **Phase 4 稳定性与生态**：godoc 文档与示例、接入示例（basic / redis /
-      tenant）、MySQL 8.0 + 8.4 LTS 兼容矩阵（[5.7 评估：不支持]
-      (docs/db-compatibility.md)）、并发授权与主从延迟边界测试、§9.3 安全
+      tenant）、MySQL 8.0 + 8.4 LTS 兼容矩阵（[5.7 评估](docs/db-compatibility.md)）、并发授权与主从延迟边界测试、§9.3 安全
       套件（含 Redis 故障矩阵）、pkg.go.dev 定名查重（保留 go-rbac）、
       CHANGELOG 与 tag 触发的发布流水线
 
@@ -390,13 +401,13 @@ request context，内部 Job 需自行 `core.ContextWithTenant`，缺失即 fail
 发布 = 在 CHANGELOG 落定版本区段后打 tag：
 
 ```bash
-git tag v0.x.0 && git push origin v0.x.0   # 触发 .github/workflows/release.yml：
-                                            # 全量测试 → 从 CHANGELOG 提取区段 → GitHub Release
+git tag -a "$VERSION" -m "$VERSION"  # VERSION 为已通过 CI 的版本号，含 v 前缀
+git push origin "refs/tags/$VERSION"
 ```
 
 ## 开发
 
-常用命令见 `make help`：
+常用命令见 `make help`。**集成测试会重建测试表并清空 Redis 测试库，请使用一次性 MySQL 和 Redis 实例。**
 
 ```bash
 make check             # 本地提交前检查（与 CI 一致：gofmt / vet / golangci-lint / 单元测试）
@@ -420,8 +431,7 @@ CI（`.github/workflows/ci.yml`）：lint（golangci-lint）、单元测试矩�
 8.4 LTS × Redis 7）、govulncheck 漏洞检测，push / PR 自动触发。
 集成 job 中的 Redis 是**真实 Redis 7**：缓存失效矩阵/一致性套件、tenant
 隔离套件（独立 DB 2）与 `RealRedisSuite`（Lua `SetIntMax`、MGET、故障语义）
-都会实际使用 `RBAC_TEST_REDIS_ADDR`；CI 另有显式步骤，真实 Redis 套件被
-跳过时直接失败。gormrepo 套件使用 NoopCache（Simple 模式），不需要 Redis。
+都会实际使用 `RBAC_TEST_REDIS_ADDR`；CI 与发布工作流共用 `test/verify-integration.sh`。任何集成测试跳过或关键套件缺失都会阻止发布。
 
 > 注：设计文档 §4.7 的内置权限码 `rbac:user:assign-role` 含连字符，与 §2.2/§2.3
 > 冻结的权限码字符集（小写字母/数字/下划线/冒号）冲突，实现规范化为

@@ -245,12 +245,12 @@ func (s *UserRoleService) ListRoles(ctx context.Context, subjectID string) ([]mo
 	if err := validateSubject(subjectID); err != nil {
 		return nil, err
 	}
-	return s.deps.UserRoles.ListRolesBySubject(ctx, subjectID)
+	return s.deps.UserRoles.ListRolesBySubject(ctx, subjectID, repository.Window{Limit: maxPageSize})
 }
 
 // ListSubjects 返回角色关联的用户标识。
 func (s *UserRoleService) ListSubjects(ctx context.Context, roleID uint64) ([]string, error) {
-	return s.deps.UserRoles.SubjectIDsOfRole(ctx, roleID)
+	return s.deps.UserRoles.SubjectIDsOfRole(ctx, roleID, repository.Window{Limit: maxPageSize})
 }
 
 func uint64s(ids []uint64) []string {

@@ -37,12 +37,12 @@ const DefaultScope = "default"
 // AuthorizationContext 是显式化的授权域上下文（§4.2）。
 // Authorizer 的全部方法接受本结构而非裸 SubjectID。
 type AuthorizationContext struct {
-	// SubjectID 外部用户标识，在同一个授权域内必须唯一。
+	// SubjectID 在授权域内唯一。继承平台管理员时，所有租户必须使用统一的全局身份。
 	SubjectID SubjectID
 
 	// TenantID 授权域。v1 单租户模式恒为空串（映射到 default 域）；
 	// 多租户启用后必须提供，缺失即 fail closed。
-	// v1 传入非空值会得到 ErrTenantNotSupported（同样 fail closed）。
+	// 单租户传入非空值会得到 ErrTenantNotSupported。
 	TenantID string
 }
 
@@ -63,7 +63,7 @@ func (ac AuthorizationContext) Validate(maxSubjectIDLen int) error {
 	return nil
 }
 
-// Scope 返回授权域名（§6.1）。v1 恒为 default。
+// Scope 返回授权域名（§6.1）。单租户为 default。
 //
 // 租户标识统一小写：库表排序规则（utf8mb4_0900_ai_ci）把仅大小写不同的
 // 租户视为同一租户，缓存/计数器域必须与之一致，否则同一租户的两种拼写

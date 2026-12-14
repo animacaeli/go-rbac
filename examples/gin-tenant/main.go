@@ -8,7 +8,7 @@
 // 运行（先 docker compose up -d）：
 //
 //	export RBAC_DSN='root:rootpass@tcp(127.0.0.1:3306)/go_rbac_tenant_demo?parseTime=true&loc=UTC&charset=utf8mb4'
-//	export RBAC_ADDR=:18082
+//	export RBAC_ADDR=127.0.0.1:18082
 //	go run ./examples/gin-tenant
 //
 // 验证（同时携带两个头：身份 + 租户；生产中两者均须来自已认证上下文）：
@@ -206,7 +206,7 @@ func main() {
 
 	addr := os.Getenv("RBAC_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
 	}
 	slog.Info("gin-tenant listening", "addr", addr)
 	if err := r.Run(addr); err != nil {

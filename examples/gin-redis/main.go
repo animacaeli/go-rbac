@@ -7,7 +7,7 @@
 //
 //	export RBAC_DSN='root:rootpass@tcp(127.0.0.1:3306)/go_rbac?parseTime=true&loc=UTC&charset=utf8mb4'
 //	export RBAC_SUPER_ADMIN=10001
-//	export RBAC_ADDR=:18081
+//	export RBAC_ADDR=127.0.0.1:18081
 //	go run ./examples/gin-redis
 //
 // 验证缓存生效（两次 /whoami 后 metrics 的 cache_hits 递增）：
@@ -156,7 +156,7 @@ func main() {
 
 	addr := os.Getenv("RBAC_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
 	}
 	slog.Info("gin-redis listening", "addr", addr, "redis", redisAddr)
 	if err := r.Run(addr); err != nil {

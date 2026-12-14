@@ -146,3 +146,34 @@ func (s *IsolationSuite) TestTenantOutbox_BatchIsolationAndRollback() {
 	s.NoError(err)
 	s.False(isAdmin)
 }
+
+func (s *IsolationSuite) TestMemberPaging_RestrictsRoleToTenant() {
+	// Arrange
+	ctx := s.tenantCtx("acme")
+	admin := s.ac("acme", "acme-admin")
+	role, err := s.app.Roles().Create(ctx, admin, "paged_team", "Team", "")
+	s.Require().NoError(err)
+	s.Require().NoError(s.app.UserRoles().AssignRoleToSubjects(ctx, admin, role.ID, []string{"page-2", "page-1"}))
+	// Act
+	first, err := s.app.UserRoles().ListSubjectsPage(ctx, role.ID, rbac.PageRequest{Limit: 1})
+	s.Require().NoError(err)
+	other, err := s.app.UserRoles().ListSubjectsPage(s.tenantCtx("beta"), role.ID, rbac.PageRequest{Limit: 1})
+	// Assert
+	s.NoError(err)
+	s.True(first.HasMore)
+	s.Equal([]string{"page-1"}, first.Items)
+	s.Empty(other.Items)
+	s.False(other.HasMore)
+}
+
+func (s *IsolationSuite) TestExplicitEmptyTenant_DeniesPlatformReads() {
+	// Arrange
+	empty := s.tenantCtx("")
+	invalid := s.tenantCtx("!global")
+	// Act
+	_, err := s.app.Roles().List(empty, rbac.RoleFilter{})
+	_, bad := s.app.UserRoles().ListRoles(invalid, "platform-admin")
+	// Assert
+	s.ErrorIs(err, rbac.ErrTenantRequired)
+	s.ErrorIs(bad, rbac.ErrInvalidTenantID)
+}

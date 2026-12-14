@@ -50,7 +50,7 @@ cover-integration: compose-up ## 单元 + 集成合并覆盖率（库代码口�
 mocks-check: ## 校验 test/mocks 与接口定义一致（CI 使用）
 	@command -v mockery >/dev/null 2>&1 || { \
 		echo "安装 mockery v3..."; \
-		$(GO) install github.com/vektra/mockery/v3@latest; \
+		$(GO) install github.com/vektra/mockery/v3@v3.9.0; \
 	}
 	@PATH="$(GOPATH_BIN):$$PATH" mockery > /dev/null
 	@git diff --exit-code -- test/mocks || { \
@@ -63,14 +63,14 @@ cover: ## 单元测试 + 覆盖率汇总
 lint: ## golangci-lint（未安装则自动安装到 GOPATH/bin）
 	@command -v golangci-lint >/dev/null 2>&1 || { \
 		echo "安装 golangci-lint..."; \
-		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b $(GOPATH_BIN); \
+		$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0; \
 	}
 	@PATH="$(GOPATH_BIN):$$PATH" golangci-lint run ./...
 
 vuln: ## govulncheck 漏洞检测（未安装则自动安装）
 	@command -v govulncheck >/dev/null 2>&1 || { \
 		echo "安装 govulncheck..."; \
-		$(GO) install golang.org/x/vuln/cmd/govulncheck@latest; \
+		$(GO) install golang.org/x/vuln/cmd/govulncheck@v1.9.0; \
 	}
 	@PATH="$(GOPATH_BIN):$$PATH" govulncheck ./...
 
@@ -87,7 +87,7 @@ vet: ## go vet
 mocks: ## 重新生成测试替身（mockery v3）
 	@command -v mockery >/dev/null 2>&1 || { \
 		echo "安装 mockery v3..."; \
-		$(GO) install github.com/vektra/mockery/v3@latest; \
+		$(GO) install github.com/vektra/mockery/v3@v3.9.0; \
 	}
 	@PATH="$(GOPATH_BIN):$$PATH" mockery
 

@@ -10,11 +10,15 @@ permissions:
 
 jobs:
   verify:
-    name: Verify before release
+    name: Verify before release (MySQL ${{ matrix.mysql }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["8.0", "8.4"]
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:${{ matrix.mysql }}
         env:
           MYSQL_ROOT_PASSWORD: rootpass
           MYSQL_DATABASE: go_rbac_test
@@ -47,12 +51,12 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
       - name: Unit tests
-        run: go test -race ./...
+        run: go test -count=1 -race ./...
       - name: Integration tests
         env:
           RBAC_TEST_MYSQL_DSN: root:rootpass@tcp(127.0.0.1:3306)/go_rbac_test?parseTime=true&loc=UTC&charset=utf8mb4
           RBAC_TEST_REDIS_ADDR: 127.0.0.1:6380
-        run: go test -count=1 -race ./internal/repository/gormrepo/ ./cache/redis/ ./modules/tenant/
+        run: bash test/verify-integration.sh
 
   release:
     name: Create GitHub release

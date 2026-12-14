@@ -307,7 +307,7 @@ func (a *App) SeedSuperAdmin(ctx context.Context, subjectID string) error {
 	}
 	// 超管种子固定写入平台域（tenant_id=''，§2.9 default 域），
 	// 与租户模块的租户超管种子（SeedSuperAdminInTenant）区分。
-	ctx = core.ContextWithTenant(ctx, "")
+	ctx = repository.WithPlatform(ctx)
 	return a.mutate(ctx, func(ctx context.Context) error {
 		role, err := a.repos.Roles.FindByCode(ctx, model.BuiltinSuperAdminRoleCode)
 		if repository.IsNotFound(err) {

@@ -25,6 +25,18 @@ import (
 // AuthorizationContext 注入，授权读路径从 ac 注入；仓储层的权威计数器键
 // 以此派生授权域前缀（与 Redis 键同构）。槽位定义在此处以避免 core 反向依赖。
 type tenantCtxKey struct{}
+type platformKey struct{}
+
+// WithPlatform 限制空域的租户仓储访问。只用于初始化和已校验的平台身份查询。
+func WithPlatform(ctx context.Context) context.Context {
+	return context.WithValue(WithTenant(ctx, ""), platformKey{}, true)
+}
+
+// PlatformAccess 区分内部的平台操作与外部传入的空租户。
+func PlatformAccess(ctx context.Context) bool {
+	allowed, _ := ctx.Value(platformKey{}).(bool)
+	return allowed
+}
 
 // WithTenant 将租户标识写入 ctx（空串 = default 域）。core.ContextWithTenant 委托本函数。
 func WithTenant(ctx context.Context, tenantID string) context.Context {
@@ -130,6 +142,9 @@ func IsMissingTable(err error) bool {
 // IsNotFound 报告 err 链上是否为"记录不存在"。
 func IsNotFound(err error) bool { return errors.Is(err, ErrRecordNotFound) }
 
+// Window 是已由服务层验证的 SQL 查询范围。分页查询多读一条以判断是否还有结果。
+type Window struct{ Offset, Limit int }
+
 // RoleFilter 是角色列表过滤条件。零值表示全量（分页参数仍生效）。
 type RoleFilter struct {
 	Code   string // 精确匹配
@@ -180,9 +195,9 @@ type UserRoleRepo interface {
 	AssignRoleToSubjects(ctx context.Context, roleID uint64, subjectIDs []string) error
 	ListBySubject(ctx context.Context, subjectID string) ([]model.UserRole, error)
 	// ListRolesBySubject 返回主体的角色（含被禁用角色，由服务层/聚合查询过滤）。
-	ListRolesBySubject(ctx context.Context, subjectID string) ([]model.Role, error)
+	ListRolesBySubject(ctx context.Context, subjectID string, page Window) ([]model.Role, error)
 	// SubjectIDsOfRole 反查角色关联的用户（缓存失效 fan-out，§5.4）。
-	SubjectIDsOfRole(ctx context.Context, roleID uint64) ([]string, error)
+	SubjectIDsOfRole(ctx context.Context, roleID uint64, page Window) ([]string, error)
 }
 
 // RolePermissionRepo 是角色权限关联表数据访问。
@@ -205,9 +220,9 @@ type UserGrantRepo interface {
 	Revoke(ctx context.Context, subjectID string, permissionID uint64, revokedBy string, now time.Time) (int64, error)
 	// FindActive 返回未撤销的授权记录（无论是否已到期）。
 	FindActive(ctx context.Context, subjectID string, permissionID uint64) (*model.UserGrant, error)
-	ListBySubject(ctx context.Context, subjectID string) ([]model.UserGrant, error)
+	ListBySubject(ctx context.Context, subjectID string, page Window) ([]model.UserGrant, error)
 	// ListActiveBySubject 返回未撤销且未到期的授权。
-	ListActiveBySubject(ctx context.Context, subjectID string, now time.Time) ([]model.UserGrant, error)
+	ListActiveBySubject(ctx context.Context, subjectID string, now time.Time, page Window) ([]model.UserGrant, error)
 }
 
 // AuthorizationRepo 是授权热路径的聚合查询（§5.4 索引设计服务这些 SQL）。

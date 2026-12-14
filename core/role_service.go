@@ -45,6 +45,9 @@ func (d ServiceDeps) mutate(ctx context.Context, fn func(context.Context) error)
 //   - 启用多租户：TenantID 必须提供且符合 core.ValidTenantID（fail closed）；
 //   - 单租户：TenantID 必须为空（与 Authorizer 的语义一致，避免写入错域的计数器）。
 func (d ServiceDeps) requireOperatorScope(operator AuthorizationContext) error {
+	if err := validateSubject(operator.SubjectID.String()); err != nil {
+		return err
+	}
 	if d.TenancyRequired {
 		if operator.TenantID == "" {
 			return ErrTenantRequired
@@ -388,7 +391,7 @@ func (s *RoleService) SubjectsOfRole(ctx context.Context, roleID uint64) ([]stri
 	if _, err := s.Get(ctx, roleID); err != nil {
 		return nil, err
 	}
-	return s.deps.UserRoles.SubjectIDsOfRole(ctx, roleID)
+	return s.deps.UserRoles.SubjectIDsOfRole(ctx, roleID, repository.Window{Limit: maxPageSize})
 }
 
 // resolveEnabledPermissionIDs 将权限码解析为启用状态的权限 ID。
