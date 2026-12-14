@@ -21,8 +21,9 @@ import (
 //
 // 租户来源：ctx 中的租户槽位（core.ContextWithTenant）。缺失即 fail closed。
 type Repos struct {
-	base repository.Repos
-	db   *gorm.DB
+	base      repository.Repos
+	globalIDs bool
+	db        *gorm.DB
 }
 
 // newRepos 以基座仓储构造租户隔离仓储。
@@ -299,6 +300,9 @@ func (x userRoleRepo) Assign(ctx context.Context, subjectID string, roleID uint6
 			return res.Error
 		}
 		if res.RowsAffected > 0 {
+			if t == "" {
+				return gormrepo.BumpCounterTx(tx, repository.GlobalEpochKey)
+			}
 			return gormrepo.BumpCounterTx(tx, scopeKey(t, subjectID))
 		}
 		return nil
@@ -587,18 +591,25 @@ func (x authzRepo) EffectiveGrantPermissions(ctx context.Context, subjectID stri
 	return codes, nil
 }
 
-// HasBuiltinSuperAdminRole 判定本域或平台域（tenant_id=”）的内置超管角色
-// （§2.9 平台/租户边界）：平台超管对全部租户生效，租户超管仅本域生效。
+func (x authzRepo) GlobalSubjectIDs() bool { return x.r.globalIDs }
+
+// HasBuiltinSuperAdminRole 默认只匹配当前租户的内置角色。
 func (x authzRepo) HasBuiltinSuperAdminRole(ctx context.Context, subjectID string) (bool, error) {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return false, err
 	}
+	scopes := []string{t}
+	if x.r.globalIDs {
+		scopes = append(scopes, "")
+	} else if t == "" {
+		return false, nil
+	}
 	var n int64
 	if err := db.Table("rbac_user_roles AS ur").
 		Joins("JOIN rbac_roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id").
-		Where("ur.subject_id = ? AND ur.tenant_id IN (?, '') AND r.code = ? AND r.is_builtin = ? AND r.status = ?",
-			subjectID, t, model.BuiltinSuperAdminRoleCode, true, model.RoleStatusEnabled).
+		Where("ur.subject_id = ? AND ur.tenant_id IN ? AND r.code = ? AND r.is_builtin = ? AND r.status = ?",
+			subjectID, scopes, model.BuiltinSuperAdminRoleCode, true, model.RoleStatusEnabled).
 		Count(&n).Error; err != nil {
 		return false, err
 	}

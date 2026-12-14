@@ -284,7 +284,7 @@ func (s *IsolationSuite) SetupSuite() {
 		registry.New("user:list", "用户列表", "用户管理"),
 		registry.New("order:export", "导出订单", "订单管理"),
 	))
-	s.tenantM = tenant.New()
+	s.tenantM = tenant.New(tenant.WithGlobalSubjectIDs())
 	s.ds = datascope.New()
 	s.auditM = audit.New()
 	app, err := rbac.New(
@@ -368,8 +368,8 @@ func (s *IsolationSuite) TestSameCodeAndSubject_IsolatedPerTenant() {
 	s.Require().NoError(err)
 	_, err = s.app.Authorizer().GetPermissions(s.ctx, s.ac("beta", "10001"))
 	s.Require().NoError(err)
-	acmeKeys := s.cacheKeys("rbac:acme:subject:10001:perm:")
-	betaKeys := s.cacheKeys("rbac:beta:subject:10001:perm:")
+	acmeKeys := s.cacheKeys("tenant-global:rbac:acme:subject:10001:perm:")
+	betaKeys := s.cacheKeys("tenant-global:rbac:beta:subject:10001:perm:")
 	s.Len(acmeKeys, 1)
 	s.Len(betaKeys, 1)
 }
@@ -576,9 +576,9 @@ func (s *IsolationSuite) TestGlobalPermissionDisabled_InvalidatesAllTenants() {
 	s.Require().True(ok, "预热 beta 缓存")
 
 	s.T().Cleanup(func() {
-		_ = s.app.Permissions().SetStatus(acmeCtx, acmeAdmin, "order:export", model.PermissionStatusEnabled)
+		_ = s.app.Permissions().SetStatus(acmeCtx, s.ac("acme", "platform-admin"), "order:export", model.PermissionStatusEnabled)
 	})
-	s.Require().NoError(s.app.Permissions().SetStatus(acmeCtx, acmeAdmin, "order:export", model.PermissionStatusDisabled))
+	s.Require().NoError(s.app.Permissions().SetStatus(acmeCtx, s.ac("acme", "platform-admin"), "order:export", model.PermissionStatusDisabled))
 
 	ok, err = s.app.Authorizer().HasPermission(s.ctx, acmeAC, "order:export")
 	s.Require().NoError(err)
@@ -667,7 +667,13 @@ func (s *IsolationSuite) TestAuditQuery_TenantBoundary() {
 	s.ErrorIs(err, audit.ErrTenantScopeViolation)
 
 	// 平台级授权端点（显式构造）：允许跨租户与平台域查询。
-	adminQ := audit.NewQuery(s.auditM, audit.WithCrossTenantAccess())
+	for _, opt := range []audit.QueryOption{audit.WithCrossTenantAccess(), audit.WithCrossTenantAccess(s.ac("acme", "acme-admin"))} {
+		_, err = audit.NewQuery(s.auditM, opt).List(acmeCtx, audit.Filter{Tenant: &beta})
+		s.ErrorIs(err, audit.ErrTenantScopeViolation)
+	}
+	_, err = q.List(core.ContextWithTenant(s.ctx, ""), audit.Filter{Tenant: &platform})
+	s.ErrorIs(err, rbac.ErrTenantRequired)
+	adminQ := audit.NewQuery(s.auditM, audit.WithCrossTenantAccess(s.ac("acme", "platform-admin")))
 	_, err = adminQ.List(acmeCtx, audit.Filter{Tenant: &beta})
 	s.NoError(err)
 	_, err = adminQ.List(acmeCtx, audit.Filter{Tenant: &platform})

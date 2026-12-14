@@ -137,7 +137,7 @@ Redis 中的 epoch / 主体版本只是该权威值的**缓存副本**：
 
 角色级 epoch 失效意味着一次角色权限修改使整个授权域（单租户 = 全系统，多租户 = 该租户）权限缓存冷启动——**这是刻意的性能取舍而非正确性问题**：低频管理操作换取消除逐用户 fan-out 的部分成功窗口，对典型 DevOps 平台可接受。单域缓存规模使冷启动代价不可接受时再引入角色级版本号（设计文档 §6.3 触发条件）。
 
-`rbac_permissions` 是**全局定义表**（不随租户隔离），因此权限禁用/启用与权限同步使用全局 epoch：任一租户禁用某权限后，所有租户的旧生成键同时不可达。单租户 epoch 只能让本域失效，会让其它租户继续从缓存放行已禁用权限（第八轮审核 P0）。全局 epoch 参与生成键合成 `epoch + globalEpoch`，两者均单调不减，任一递增都会严格增大生成键。
+`rbac_permissions` 是**全局定义表**（不随租户隔离），因此权限禁用/启用与权限同步使用全局 epoch：平台管理员禁用某权限后，所有租户的旧生成键同时不可达。单租户 epoch 只能让本域失效，会让其它租户继续从缓存放行已禁用权限（第八轮审核 P0）。全局 epoch 参与生成键合成 `epoch + globalEpoch`，两者均单调不减，任一递增都会严格增大生成键。
 
 已知边界：Redis 可读但不可写的窄窗口内（如只读副本），副本可能落后于
 权威值直至 TTL；`ErrInvalidationFailedAfterCommit` 语义见下文重试分级。
@@ -246,22 +246,28 @@ _ = ds.RemoveRoleScope(ctx, roleID, "order")      // 清除（回落 SELF）
 ### Multi-Tenant（§2.9）
 
 ```go
-tenantMod := tenant.New()
-app, _ := rbac.New(..., rbac.WithModules(tenantMod)) // 必须注册在首个
-_ = app.Migrate(ctx)   // §5.5 迁移契约：加列 tenant_id → 回填 → 重建三唯一键（集成测试验收）
+tenantMod := tenant.New() // 默认允许各租户独立编号
+app, err := rbac.New(rbac.WithDB(db), rbac.WithModules(tenantMod))
+if err != nil { return err }
+if err := app.Migrate(ctx); err != nil { return err }
+if err := tenantMod.SeedSuperAdminInTenant(ctx, "acme", "acme-admin"); err != nil { return err }
 
-// 请求入口：从可信上下文解析租户（TenantResolver）并注入
+// 请求入口从可信上下文解析租户、主体，验证其关系
 ctx = core.ContextWithTenant(ctx, tenantID)
-
-// 种子：平台超管（default 域，全租户生效）/ 租户超管（仅本域）
-_ = app.SeedSuperAdmin(ctx, "platform-admin")
-_ = tenantMod.SeedSuperAdminInTenant(ctx, "acme", "acme-admin")
 ```
 
-启用后语义：`AuthorizationContext.TenantID` 必须提供（缺失即 fail closed）；
-三张租户归属表（roles / user_roles / user_grants）读写按租户隔离；
-跨租户角色引用被结构性拒绝；缓存 key 按授权域隔离；
-平台超管以任意租户上下文恒真，租户超管仅本域。
+多租户请求必须提供 `AuthorizationContext.TenantID`。角色、绑定和额外授权按租户隔离。
+自 v0.6 起，默认忽略平台域的同名账号并拒绝平台种子。只有所有租户使用统一、
+不可伪造的全局主体 ID 时，才能显式使用 `tenant.New(tenant.WithGlobalSubjectIDs())`，
+并在可信初始化阶段调用 `app.SeedSuperAdmin(ctx, "platform-admin")`。
+平台超管可管理所有租户，租户超管仅在本域有效。多租户下 `Permissions().SetStatus`
+必须传入平台超管，`SyncPermissions` 与 `menu.Declare` 只在无租户的部署上下文执行。
+
+`app.Migrate(ctx)` 在迁移后自动检查结构。集中迁移时，每个实例应在接流量前调用
+`app.CheckSchema(ctx)`，任何错误都应阻止启动。共享 Redis 的不同数据库分别配置
+`rbac.WithCacheNamespace("prod-a")`，格式与租户 ID 相同。多租户缓存按身份模式
+自动隔离。切换版本、命名空间或身份模式时应停止旧实例、暂停写入，统一切换后恢复，
+避免两套缓存同时服务。回切时使用新的命名空间，防止重用旧版本。
 
 租户标识格式受结构性校验（`core.ValidTenantID` / `tenant.TenantOf`）：
 长度 1..64、字符集 `[A-Za-z0-9_.-]`，且不得使用保留名 `default`（平台域）
@@ -329,8 +335,8 @@ request context，内部 Job 需自行 `core.ContextWithTenant`，缺失即 fail
 审计查询（`audit.NewQuery(...).List`）的租户边界：默认只能查询当前请求上下文
 所属租户；`Filter.Tenant` 只能等于该租户，越界（含平台域 `""`）返回
 `audit.ErrTenantScopeViolation`。平台管理员跨租户查询必须显式构造
-`audit.NewQuery(m, audit.WithCrossTenantAccess())`，并挂在已完成平台级授权的
-管理端点上（库无法替调用方判断 operator 的平台权限）。HTTP 适配器在解析
+`audit.NewQuery(m, audit.WithCrossTenantAccess(operator))`，并挂在已完成平台级授权的
+管理端点上。多租户模式会再次核验平台身份，查询器须按请求构造。HTTP 适配器在解析
 租户后已把槽位写入 request context，下游可直接使用。
 
 **发布门禁**：`cache/redis` 的失效矩阵套件（14 行场景：角色/权限/用户禁用、

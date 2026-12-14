@@ -27,6 +27,9 @@ var (
 	// 会破坏缓存/计数器键结构，必须 fail closed。
 	ErrInvalidTenantID = errors.New("rbac: invalid tenant id")
 
+	// ErrPlatformRequired 表示当前操作只允许可信平台域或平台超管执行。
+	ErrPlatformRequired = errors.New("rbac: platform access required")
+
 	// ErrNoPermissionDeclared 表示权限码参数为空（fail closed，视为调用方编程错误）。
 	ErrNoPermissionDeclared = errors.New("rbac: no permission declared")
 

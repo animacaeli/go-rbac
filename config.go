@@ -22,6 +22,7 @@ type config struct {
 	modules         []Module
 	grantorMustHold bool
 	cacheTTL        time.Duration
+	cacheNamespace  string
 }
 
 // Option 是 rbac.New 的配置项（§4.1）。
@@ -34,6 +35,10 @@ func WithDB(db *gorm.DB) Option { return func(c *config) { c.db = db } }
 // WithCache 注入权限缓存实现（可选，默认 NoopCache → Simple 模式）。
 // 内置实现：cache.NoopCache 与 cache/redis（Cached 模式）。
 func WithCache(cch cache.PermissionCache) Option { return func(c *config) { c.cch = cch } }
+
+// WithCacheNamespace 隔离共用缓存的不同应用或数据库，空字符串表示默认空间。
+// 同一数据库的全部实例须使用相同的空间与身份策略。
+func WithCacheNamespace(name string) Option { return func(c *config) { c.cacheNamespace = name } }
 
 // WithPermissionRegistry 注入业务声明的权限注册中心（可选，默认空注册中心；
 // 内置 rbac:* 管理权限码总是自动并入）。

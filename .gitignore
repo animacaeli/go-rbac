@@ -28,6 +28,6 @@ go.work.sum
 .DS_Store
 
 # go build 单包产物
-gin-basic
-gin-redis
-gin-tenant
+/gin-basic
+/gin-redis
+/gin-tenant

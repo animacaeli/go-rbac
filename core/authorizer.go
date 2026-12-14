@@ -56,6 +56,7 @@ type AuthorizationService struct {
 	// tenantRequired 由 tenant 模块经 rbac.App.EnableTenantScope 打开：
 	// AuthorizationContext.TenantID 从"必须为空"变为"必须提供"（§2.9）。
 	tenantRequired bool
+	cachePrefix    string
 
 	// inv：失效递增尝试/失败计数（CacheDiagnostics 暴露）。
 	inv invCounters
@@ -65,6 +66,9 @@ type AuthorizationService struct {
 func (s *AuthorizationService) SetTenantScopeRequired(required bool) {
 	s.tenantRequired = required
 }
+
+// SetCachePrefix 仅供应用组装期设置缓存命名空间。
+func (s *AuthorizationService) SetCachePrefix(prefix string) { s.cachePrefix = prefix }
 
 // validateAC 按当前租户策略校验授权上下文。
 // v1（未启用租户）：TenantID 必须为空串；启用租户：必须非空（§2.9 fail closed）。
@@ -156,25 +160,25 @@ type loaded struct {
 
 // ---- key 构造（§6.1，Core 统一负责） ----
 
-func epochKey(scope string) string {
-	return "rbac:" + scope + ":epoch"
+func (s *AuthorizationService) epochKey(scope string) string {
+	return s.cachePrefix + "rbac:" + scope + ":epoch"
 }
 
 // globalEpochKey 是全局（跨租户）epoch 的缓存键：权限定义表是全局的，
 // 权限禁用/同步必须使所有授权域的生成键失效（§6.3）。
-func globalEpochKey() string {
-	return "rbac:" + repository.GlobalScope + ":epoch"
+func (s *AuthorizationService) globalEpochKey() string {
+	return s.cachePrefix + "rbac:" + repository.GlobalScope + ":epoch"
 }
 
 // subject_id 是外部不透明标识：库表列（迁移 0004）与缓存/计数器键都按
 // 二进制比较，大小写与重音敏感。不要在此处做大小写折叠——那会与数据库的
 // 二进制语义不一致，导致撤销只命中其中一种写法（第八轮复审 P1-03）。
-func subjectVersionKey(scope, subjectID string) string {
-	return "rbac:" + scope + ":subject:" + subjectID + ":version"
+func (s *AuthorizationService) subjectVersionKey(scope, subjectID string) string {
+	return s.cachePrefix + "rbac:" + scope + ":subject:" + subjectID + ":version"
 }
 
-func subjectPermKey(scope, subjectID string, gen int64) string {
-	return "rbac:" + scope + ":subject:" + subjectID + ":perm:v" + strconv.FormatInt(gen, 10)
+func (s *AuthorizationService) subjectPermKey(scope, subjectID string, gen int64) string {
+	return s.cachePrefix + "rbac:" + scope + ":subject:" + subjectID + ":perm:v" + strconv.FormatInt(gen, 10)
 }
 
 // generationKey 合并"授权域 epoch + 全局 epoch"与主体版本号为单个生成键。
@@ -225,7 +229,7 @@ func validateCounters(cv counterValues) error {
 // 实现缓存支持批量读时合并为一次往返（cache.IntBatchReader）。
 // ok=false 表示有键缺失（调用方回退数据库权威值）；err 非 nil 表示缓存故障。
 func (s *AuthorizationService) readCounters(ctx context.Context, scope, subject string) (cv counterValues, ok bool, err error) {
-	keys := [3]string{epochKey(scope), globalEpochKey(), subjectVersionKey(scope, subject)}
+	keys := [3]string{s.epochKey(scope), s.globalEpochKey(), s.subjectVersionKey(scope, subject)}
 	if batch, canBatch := s.cch.(cache.IntBatchReader); canBatch {
 		vals, found, berr := batch.GetInts(ctx, keys[:])
 		switch {
@@ -352,7 +356,7 @@ func (s *AuthorizationService) loadOnce(ctx context.Context, ac AuthorizationCon
 	}
 
 	refGen := generationKey(cv.epoch, cv.globalEpoch, cv.subjectVersion)
-	if cached, ok, err := s.cch.Get(ctx, subjectPermKey(scope, subject, refGen)); err == nil && ok {
+	if cached, ok, err := s.cch.Get(ctx, s.subjectPermKey(scope, subject, refGen)); err == nil && ok {
 		return parseCached(cached), true, false, nil
 	}
 	// 未命中 / 故障 → singleflight 合并回源（§6.8）。
@@ -361,7 +365,7 @@ func (s *AuthorizationService) loadOnce(ctx context.Context, ac AuthorizationCon
 	// 否则该请求断开会让所有等待者一起失败；调用方自身的取消仍由下面的
 	// select 处理，不会阻塞已断开的请求。
 	// 不同生成版本不能共享结果：撤权完成后的请求必须独立回源。
-	ch := s.sf.DoChan(subjectPermKey(scope, subject, refGen), func() (any, error) {
+	ch := s.sf.DoChan(s.subjectPermKey(scope, subject, refGen), func() (any, error) {
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		return s.aggregateAndCache(shared, ac, refGen)
@@ -409,7 +413,7 @@ func (s *AuthorizationService) aggregateAndCache(ctx context.Context, ac Authori
 	scope := ac.Scope()
 	subject := ac.SubjectID.String()
 
-	if cached, hit, err := s.cch.Get(ctx, subjectPermKey(scope, subject, refGen)); err == nil && hit {
+	if cached, hit, err := s.cch.Get(ctx, s.subjectPermKey(scope, subject, refGen)); err == nil && hit {
 		l := parseCached(cached)
 		return aggregateResult{set: l.permissions, isSuper: l.isSuper}, nil
 	}
@@ -420,7 +424,7 @@ func (s *AuthorizationService) aggregateAndCache(ctx context.Context, ac Authori
 	}
 	if isSuper {
 		// 超管：缓存哨兵集合（TTL 走默认值），Has* 恒真、GetPermissions 空集合。
-		_ = s.cch.Set(ctx, subjectPermKey(scope, subject, refGen), []string{superAdminSentinel}, s.ttl)
+		_ = s.cch.Set(ctx, s.subjectPermKey(scope, subject, refGen), []string{superAdminSentinel}, s.ttl)
 		return aggregateResult{set: map[string]struct{}{}, isSuper: true}, nil
 	}
 
@@ -471,7 +475,7 @@ func (s *AuthorizationService) aggregateAndCache(ctx context.Context, ac Authori
 		}
 	}
 	// 缓存写失败不影响本次鉴权结果（下次回源即可）。
-	_ = s.cch.Set(ctx, subjectPermKey(scope, subject, refGen), flatten(set), ttl)
+	_ = s.cch.Set(ctx, s.subjectPermKey(scope, subject, refGen), flatten(set), ttl)
 	return aggregateResult{set: set}, nil
 }
 
@@ -498,9 +502,9 @@ func (s *AuthorizationService) recoverCountersFromDB(ctx context.Context, scope,
 	if verr := validateCounters(cv); verr != nil {
 		return counterValues{}, verr
 	}
-	_ = s.cch.SetIntMax(ctx, epochKey(scope), epoch)
-	_ = s.cch.SetIntMax(ctx, globalEpochKey(), global)
-	_ = s.cch.SetIntMax(ctx, subjectVersionKey(scope, subject), version)
+	_ = s.cch.SetIntMax(ctx, s.epochKey(scope), epoch)
+	_ = s.cch.SetIntMax(ctx, s.globalEpochKey(), global)
+	_ = s.cch.SetIntMax(ctx, s.subjectVersionKey(scope, subject), version)
 	return cv, nil
 }
 
@@ -650,6 +654,15 @@ func (s *AuthorizationService) GetPermissions(ctx context.Context, ac Authorizat
 // IsSuperAdministrator 判定主体是否为超级管理员（§7.3）。
 // 仍受账号状态约束（checker）；此处独立判定，不经过缓存。
 func (s *AuthorizationService) IsSuperAdministrator(ctx context.Context, ac AuthorizationContext) (bool, error) {
+	return s.checkAdmin(ctx, ac, ac.TenantID)
+}
+
+// IsPlatformAdministrator 校验当前请求的主体状态，仅查询平台域的内置角色。
+func (s *AuthorizationService) IsPlatformAdministrator(ctx context.Context, ac AuthorizationContext) (bool, error) {
+	return s.checkAdmin(ctx, ac, "")
+}
+
+func (s *AuthorizationService) checkAdmin(ctx context.Context, ac AuthorizationContext, scope string) (bool, error) {
 	if err := s.validateAC(ac); err != nil {
 		return false, err
 	}
@@ -663,7 +676,7 @@ func (s *AuthorizationService) IsSuperAdministrator(ctx context.Context, ac Auth
 			return false, ErrSubjectInactive
 		}
 	}
-	ok, err := s.repo.HasBuiltinSuperAdminRole(ctx, ac.SubjectID.String())
+	ok, err := s.repo.HasBuiltinSuperAdminRole(ContextWithTenant(ctx, scope), ac.SubjectID.String())
 	if err != nil {
 		return false, fmt.Errorf("rbac: check super administrator: %w", err)
 	}
@@ -701,11 +714,11 @@ func (s *AuthorizationService) SyncSubjectVersion(ctx context.Context, subjectID
 	version, err := s.counters.Get(ctx, dbSubjectVersionKey(scope, subject))
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, subjectVersionKey(scope, subject)))
+		return errors.Join(err, s.cch.Delete(ctx, s.subjectVersionKey(scope, subject)))
 	}
-	if err := s.cch.SetIntMax(ctx, subjectVersionKey(scope, subject), version); err != nil {
+	if err := s.cch.SetIntMax(ctx, s.subjectVersionKey(scope, subject), version); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, subjectVersionKey(scope, subject)))
+		return errors.Join(err, s.cch.Delete(ctx, s.subjectVersionKey(scope, subject)))
 	}
 	return nil
 }
@@ -731,11 +744,11 @@ func (s *AuthorizationService) SyncGlobalEpoch(ctx context.Context) error {
 	global, err := s.counters.Get(ctx, repository.GlobalEpochKey)
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, globalEpochKey()))
+		return errors.Join(err, s.cch.Delete(ctx, s.globalEpochKey()))
 	}
-	if err := s.cch.SetIntMax(ctx, globalEpochKey(), global); err != nil {
+	if err := s.cch.SetIntMax(ctx, s.globalEpochKey(), global); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, globalEpochKey()))
+		return errors.Join(err, s.cch.Delete(ctx, s.globalEpochKey()))
 	}
 	return nil
 }
@@ -757,11 +770,11 @@ func (s *AuthorizationService) SyncEpoch(ctx context.Context) error {
 	epoch, err := s.counters.Get(ctx, dbEpochKey(scope))
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, epochKey(scope)))
+		return errors.Join(err, s.cch.Delete(ctx, s.epochKey(scope)))
 	}
-	if err := s.cch.SetIntMax(ctx, epochKey(scope), epoch); err != nil {
+	if err := s.cch.SetIntMax(ctx, s.epochKey(scope), epoch); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		return errors.Join(err, s.cch.Delete(ctx, epochKey(scope)))
+		return errors.Join(err, s.cch.Delete(ctx, s.epochKey(scope)))
 	}
 	return nil
 }

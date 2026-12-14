@@ -38,6 +38,9 @@ var (
 	ErrSubjectInactive      = core.ErrSubjectInactive
 	ErrTenantNotSupported   = core.ErrTenantNotSupported
 	ErrTenantRequired       = core.ErrTenantRequired
+	ErrInvalidTenantID      = core.ErrInvalidTenantID
+	ErrPlatformRequired     = core.ErrPlatformRequired
+	ErrCounterOverflow      = core.ErrCounterOverflow
 	ErrNoPermissionDeclared = core.ErrNoPermissionDeclared
 
 	// 管理服务。

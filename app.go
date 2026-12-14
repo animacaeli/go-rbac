@@ -42,6 +42,9 @@ func New(opts ...Option) (*App, error) {
 	if cfg.reg == nil {
 		return nil, fmt.Errorf("%w: permission registry is nil", ErrInvalidOption)
 	}
+	if cfg.cacheNamespace != "" && !core.ValidTenantID(cfg.cacheNamespace) {
+		return nil, fmt.Errorf("%w: invalid cache namespace", ErrInvalidOption)
+	}
 	if cfg.cacheTTL < 0 {
 		return nil, fmt.Errorf("%w: negative cache TTL %s", ErrInvalidOption, cfg.cacheTTL)
 	}
@@ -83,6 +86,18 @@ func (a *App) rebuildServices() {
 		a.repos.Authorization, a.repos.Counters, a.cfg.cch, a.cfg.statusChecker, a.cfg.metrics, a.cfg.cacheTTL,
 	)
 	authorizer.SetTenantScopeRequired(a.tenantScope)
+	prefix := ""
+	if a.cfg.cacheNamespace != "" {
+		prefix = "app:" + a.cfg.cacheNamespace + ":"
+	}
+	if a.tenantScope {
+		if a.globalIDs() {
+			prefix += "tenant-global:"
+		} else {
+			prefix += "tenant-local:"
+		}
+	}
+	authorizer.SetCachePrefix(prefix)
 	a.authorizer = authorizer
 
 	deps := core.ServiceDeps{
@@ -119,6 +134,16 @@ type App struct {
 
 // Authorizer 返回统一授权服务（注入框架适配器）。
 func (a *App) Authorizer() core.Authorizer { return a.authorizer }
+
+func (a *App) globalIDs() bool {
+	p, ok := a.repos.Authorization.(interface{ GlobalSubjectIDs() bool })
+	return ok && p.GlobalSubjectIDs()
+}
+
+// IsPlatformAdministrator 检查平台级管理员，租户管理员不能调用平台管理操作。
+func (a *App) IsPlatformAdministrator(ctx context.Context, ac core.AuthorizationContext) (bool, error) {
+	return a.authorizer.IsPlatformAdministrator(ctx, ac)
+}
 
 // Roles 返回角色管理服务。
 func (a *App) Roles() *core.RoleService { return a.roles }
@@ -183,16 +208,21 @@ func (a *App) DB() *gorm.DB { return a.cfg.db }
 func (a *App) Migrate(ctx context.Context) error {
 	all := append([]Migration{}, migrations.Core()...)
 	all = append(all, a.migrations...)
-	return migrations.Apply(ctx, a.cfg.db, all)
+	if err := migrations.Apply(ctx, a.cfg.db, all); err != nil {
+		return err
+	}
+	return a.CheckSchema(ctx)
 }
 
 // SyncPermissions 将注册中心同步至数据库（§2.3），幂等可重复执行：
 // registry.Diff 计算差量计划，仓储在单事务内应用。
 //
 // 同步成功即递增**全局** epoch：权限表是全局定义，废弃/恢复启用直接影响
-// 全部租户域的读者（§6.3）。审计事件按 Strict 策略传播失败；多租户部署下
-// 调用方可先经 core.ContextWithTenant 注入授权域，事件将记录该租户。
+// 全部租户域的读者（§6.3）。仅供可信部署调用，多租户模式拒绝携带租户的请求。
 func (a *App) SyncPermissions(ctx context.Context) (registry.SyncResult, error) {
+	if t, _ := core.TenantFromContext(ctx); a.tenantScope && t != "" {
+		return registry.SyncResult{}, ErrPlatformRequired
+	}
 	existing, err := a.repos.Permissions.ListAll(ctx)
 	if err != nil {
 		return registry.SyncResult{}, fmt.Errorf("rbac: sync load permissions: %w", err)
@@ -254,6 +284,9 @@ func (a *App) ValidatePermissionCodes(codes ...string) error {
 //
 // 注意：§11 将"超管种子初始化与配置细节"列为待细化项；v1 提供此最小契约。
 func (a *App) SeedSuperAdmin(ctx context.Context, subjectID string) error {
+	if t, _ := core.TenantFromContext(ctx); a.tenantScope && (!a.globalIDs() || t != "") {
+		return ErrPlatformRequired
+	}
 	if subjectID == "" || len(subjectID) > model.SubjectIDMaxLength {
 		return fmt.Errorf("%w: %q", core.ErrInvalidSubjectID, subjectID)
 	}
@@ -292,6 +325,12 @@ func (a *App) SeedSuperAdmin(ctx context.Context, subjectID string) error {
 	}
 	if err := a.repos.UserRoles.Assign(ctx, subjectID, role.ID); err != nil {
 		return fmt.Errorf("rbac: seed super admin subject: %w", err)
+	}
+	if a.tenantScope {
+		if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+			return fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
+		}
+		return nil
 	}
 	if err := a.authorizer.SyncSubjectVersion(ctx, core.SubjectID(subjectID)); err != nil {
 		return fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)

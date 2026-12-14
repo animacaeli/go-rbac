@@ -80,20 +80,20 @@ func (s *AuthorizationService) DiagnoseCache(ctx context.Context, ac Authorizati
 
 	var epoch, global, version int64
 	var ok bool
-	epoch, ok, err := s.cch.GetInt(ctx, epochKey(d.Scope))
+	epoch, ok, err := s.cch.GetInt(ctx, s.epochKey(d.Scope))
 	if err != nil {
 		return d, fmt.Errorf("rbac: diagnose epoch: %w", err)
 	}
 	d.EpochExists, d.EpochValue = ok, epoch
 
-	global, ok, err = s.cch.GetInt(ctx, globalEpochKey())
+	global, ok, err = s.cch.GetInt(ctx, s.globalEpochKey())
 	if err != nil {
 		return d, fmt.Errorf("rbac: diagnose global epoch: %w", err)
 	}
 	d.GlobalEpochExists, d.GlobalEpochValue = ok, global
 
 	if ac.SubjectID != "" {
-		version, ok, err = s.cch.GetInt(ctx, subjectVersionKey(d.Scope, d.SubjectID))
+		version, ok, err = s.cch.GetInt(ctx, s.subjectVersionKey(d.Scope, d.SubjectID))
 		if err != nil {
 			return d, fmt.Errorf("rbac: diagnose subject version: %w", err)
 		}
@@ -105,7 +105,7 @@ func (s *AuthorizationService) DiagnoseCache(ctx context.Context, ac Authorizati
 	}
 	d.Generation = generationKey(epoch, global, version)
 	if ac.SubjectID != "" {
-		_, exists, err := s.cch.Get(ctx, subjectPermKey(d.Scope, d.SubjectID, d.Generation))
+		_, exists, err := s.cch.Get(ctx, s.subjectPermKey(d.Scope, d.SubjectID, d.Generation))
 		if err != nil {
 			return d, fmt.Errorf("rbac: diagnose perm entry: %w", err)
 		}

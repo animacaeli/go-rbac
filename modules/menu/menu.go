@@ -153,6 +153,9 @@ func (m *Module) Declare(ctx context.Context, items ...Item) error {
 	if m.app == nil {
 		return fmt.Errorf("rbac/modules/menu: module not registered")
 	}
+	if t, _ := core.TenantFromContext(ctx); m.app.TenancyEnabled() && t != "" {
+		return core.ErrPlatformRequired
+	}
 	return m.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		byCode := make(map[string]uint64, len(items))
 		for _, it := range items {

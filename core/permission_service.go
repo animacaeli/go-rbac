@@ -12,7 +12,7 @@ import (
 
 // PermissionService 权限资源管理（§2.3）：状态控制与查询。
 //
-// Security：本服务不鉴权 operator——不检查调用者是否持有 rbac:* 管理权限。
+// Security：多租户模式的状态变更要求平台超管。入口仍须检查 rbac:* 管理权限。
 // HTTP 管理接口、内部 Job、CLI 等所有调用方必须先自行完成调用者授权
 // （如经 guard.Require("rbac:role:create") 保护），Service 只执行业务规则
 // （授权者持权约束等）而非入口鉴权。
@@ -33,6 +33,19 @@ func NewPermissionService(deps ServiceDeps) *PermissionService {
 // 其它租户会继续从缓存放行已禁用权限）。内置 rbac:* 权限允许禁用（运营决策），
 // 禁用后相关管理接口将拒绝持权约束检查中依赖它的操作。
 func (s *PermissionService) SetStatus(ctx context.Context, operator AuthorizationContext, code string, status uint8) error {
+	if err := s.deps.requireOperatorScope(operator); err != nil {
+		return err
+	}
+	if s.deps.TenancyRequired {
+		allowed, err := s.deps.Authorizer.IsPlatformAdministrator(ctx, operator)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return ErrPlatformRequired
+		}
+		operator.TenantID = ""
+	}
 	ctx = ContextWithTenant(ctx, operator.TenantID)
 
 	if status != model.PermissionStatusEnabled && status != model.PermissionStatusDisabled {

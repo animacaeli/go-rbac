@@ -14,7 +14,7 @@
 //
 // 语义决策（模块内部设计，§2.9 授权本阶段确定）：
 //   - 平台域 = tenant_id ”（单租户模式即平台域）；平台超管经 SeedSuperAdmin
-//     种子于平台域，对全部租户生效（超管判定匹配本域或平台域的内置角色）
+//     仅在显式启用 WithGlobalSubjectIDs 后对全部租户生效。
 //   - 租户级超管经 SeedSuperAdminInTenant 种子于对应租户，仅在本域生效
 //   - 角色归属其创建域；用户角色绑定与额外授权必须与角色同域（Assign 时校验）
 //   - 主体是否可属多租户：同一 subject_id 可出现在多个租户域（授权域隔离，
@@ -68,15 +68,29 @@ type TenantResolver interface {
 
 // Module 是多租户模块（实现 rbac.Module）。
 type Module struct {
-	db    *gorm.DB
-	repos *Repos
-	app   *rbac.App
+	db        *gorm.DB
+	repos     *Repos
+	app       *rbac.App
+	globalIDs bool
 }
 
 var _ rbac.Module = (*Module)(nil)
 
-// New 构造多租户模块。
-func New() *Module { return &Module{} }
+// Option 配置租户身份策略。
+type Option func(*Module)
+
+// WithGlobalSubjectIDs 声明所有租户共享同一可信身份空间。仅此模式继承平台超管。
+// 仅在同一个 subject_id 在所有租户中必然表示同一人时使用。
+func WithGlobalSubjectIDs() Option { return func(m *Module) { m.globalIDs = true } }
+
+// New 默认按租户隔离主体身份。
+func New(opts ...Option) *Module {
+	m := &Module{}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
 
 // Name 返回模块名。
 func (m *Module) Name() string { return "tenant" }
@@ -91,6 +105,7 @@ func (m *Module) Register(app *rbac.App) error {
 	m.db = app.DB()
 	base := gormrepo.New(app.DB()).Assemble()
 	m.repos = newRepos(base, app.DB())
+	m.repos.globalIDs = m.globalIDs
 	// 先打开租户策略再替换仓储：ReplaceRepositories 会重建管理服务，服务
 	// 依赖里的 TenancyRequired 取自 App.tenantScope——顺序反了会让管理服务
 	// 认为当前是单租户模式（operator 带租户反而被拒绝）。

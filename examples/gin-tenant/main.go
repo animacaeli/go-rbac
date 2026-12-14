@@ -98,7 +98,8 @@ func main() {
 	)
 
 	// tenant 模块必须注册在首位（其他模块经 App 惰性取被替换后的服务）。
-	tenantMod := tenant.New()
+	// 本示例假定主体 ID 来自统一身份系统。租户独立编号时使用 tenant.New() 并删除平台种子。
+	tenantMod := tenant.New(tenant.WithGlobalSubjectIDs())
 	menuMod := menu.New()
 	dsMod := datascope.New()
 	app, err := rbac.New(
