@@ -39,7 +39,7 @@ func (c *fakeFastCache) GetInt(_ context.Context, key string) (int64, bool, erro
 
 func (c *fakeFastCache) SetIntMax(_ context.Context, _ string, _ int64) error { return nil }
 
-// BenchmarkHasPermission_CacheHit 测量热路径：GetInt×2 + Get 命中即返回。
+// BenchmarkHasPermission_CacheHit 测量热路径：GetInt×3 + Get 命中即返回。
 func BenchmarkHasPermission_CacheHit(b *testing.B) {
 	repo := repositorymocks.NewMockAuthorizationRepo(b)
 	repo.On("HasBuiltinSuperAdminRole", mock.Anything, "10001").Return(false, nil).Maybe()
@@ -47,7 +47,7 @@ func BenchmarkHasPermission_CacheHit(b *testing.B) {
 		strs: map[string][]string{
 			"rbac:default:subject:10001:perm:v0": {"user:list", "order:export"},
 		},
-		ints: map[string]int64{},
+		ints: map[string]int64{"rbac:default:epoch": 0, "rbac:!global:epoch": 0, "rbac:default:subject:10001:version": 0},
 	}
 	sut := core.NewAuthorizationService(repo, nil, cch, nil, core.NoopMetrics{}, time.Minute)
 	ac := core.AuthorizationContext{SubjectID: "10001"}

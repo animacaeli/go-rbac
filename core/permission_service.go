@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -45,18 +46,16 @@ func (s *PermissionService) SetStatus(ctx context.Context, operator Authorizatio
 		return err
 	}
 	if perm.Status == status {
-		return nil // 幂等
+		return s.deps.invalidateGlobalEpoch(ctx) // 重试同步，不重复写入
 	}
 	if err := s.deps.Permissions.SetStatus(ctx, perm.ID, status); err != nil {
 		return err
 	}
-	if err := s.deps.invalidateGlobalEpoch(ctx); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventPermissionStatusSet, operator, code, map[string]string{
+	syncErr := s.deps.invalidateGlobalEpoch(ctx)
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventPermissionStatusSet, operator, code, map[string]string{
 		"from": strconv.FormatUint(uint64(perm.Status), 10),
 		"to":   strconv.FormatUint(uint64(status), 10),
-	}))
+	})))
 }
 
 // Get 按权限码查询。

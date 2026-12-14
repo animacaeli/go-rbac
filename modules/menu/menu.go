@@ -118,10 +118,9 @@ func (m *Module) Register(app *rbac.App) error {
 	return nil
 }
 
-func (m *Module) db() *gorm.DB                     { return m.app.DB() }
-func (m *Module) authz() core.Authorizer           { return m.app.Authorizer() }
-func (m *Module) reg() *registry.Registry          { return m.app.Registry() }
-func (m *Module) perms() repository.PermissionRepo { return m.app.PermissionsRepository() }
+func (m *Module) db() *gorm.DB            { return m.app.DB() }
+func (m *Module) authz() core.Authorizer  { return m.app.Authorizer() }
+func (m *Module) reg() *registry.Registry { return m.app.Registry() }
 
 // Migrations 返回模块迁移（§5.6）。
 func (m *Module) Migrations() []rbac.Migration {
@@ -176,7 +175,7 @@ func (m *Module) Declare(ctx context.Context, items ...Item) error {
 			byCode[it.Code] = menu.ID
 		}
 		for _, it := range items {
-			if err := m.setPermissions(tx, ctx, byCode[it.Code], it.Permissions); err != nil {
+			if err := m.setPermissions(tx, byCode[it.Code], it.Permissions); err != nil {
 				return err
 			}
 		}
@@ -261,7 +260,7 @@ func (m *Module) upsert(tx *gorm.DB, it Item, parentID uint64) (*Menu, error) {
 }
 
 // setPermissions 替换式设置菜单权限关联；空清单 = 清除关联（菜单对所有人可见）。
-func (m *Module) setPermissions(tx *gorm.DB, ctx context.Context, menuID uint64, codes []string) error {
+func (m *Module) setPermissions(tx *gorm.DB, menuID uint64, codes []string) error {
 	if len(codes) == 0 {
 		return tx.Where("menu_id = ?", menuID).Delete(&MenuPermission{}).Error
 	}
@@ -277,8 +276,8 @@ func (m *Module) setPermissions(tx *gorm.DB, ctx context.Context, menuID uint64,
 		seen[c] = struct{}{}
 		distinct = append(distinct, c)
 	}
-	perms, err := m.perms().FindByCodes(ctx, distinct)
-	if err != nil {
+	var perms []model.Permission
+	if err := tx.Where("code IN ?", distinct).Find(&perms).Error; err != nil {
 		return err
 	}
 	if len(perms) != len(distinct) {

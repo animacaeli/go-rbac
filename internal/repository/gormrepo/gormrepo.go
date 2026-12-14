@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/animacaeli/go-rbac/internal/repository"
@@ -60,6 +61,29 @@ func translateFirst(err error, format string, args ...any) error {
 		return fmt.Errorf("%w: "+format, append([]any{repository.ErrRecordNotFound}, args...)...)
 	}
 	return err
+}
+
+// LockRoles 在读取关联集合前按主键顺序锁定角色。空集合也有稳定的串行化位置。
+// tenant 为 nil 表示未启用 tenant 列，平台域显式使用空字符串指针。
+func LockRoles(tx *gorm.DB, roleIDs []uint64, tenant *string) error {
+	ids := slices.Clone(roleIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	q := tx.Model(&model.Role{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids)
+	if tenant != nil {
+		q = q.Where("tenant_id = ?", *tenant)
+	}
+	var got []uint64
+	if err := q.Order("id").Pluck("id", &got).Error; err != nil {
+		return err
+	}
+	if !slices.Equal(ids, got) {
+		return repository.ErrRecordNotFound
+	}
+	return nil
 }
 
 // ---- RoleRepo ----
@@ -142,6 +166,9 @@ func (x roleRepo) SetStatus(ctx context.Context, id uint64, status uint8) error 
 func (x roleRepo) DeleteWithAssociations(ctx context.Context, id uint64) error {
 	// 角色级变更 → epoch 同事务递增（§6.3）。
 	return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := LockRoles(tx, []uint64{id}, nil); err != nil {
+			return err
+		}
 		var used int64
 		if err := tx.Model(&model.UserRole{}).Where("role_id = ?", id).Count(&used).Error; err != nil {
 			return err
@@ -302,6 +329,9 @@ type userRoleRepo struct{ r *Repos }
 
 func (x userRoleRepo) Assign(ctx context.Context, subjectID string, roleID uint64) error {
 	return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := LockRoles(tx, []uint64{roleID}, nil); err != nil {
+			return err
+		}
 		inserted, err := insertUserRoles(tx, []model.UserRole{{SubjectID: subjectID, RoleID: roleID}})
 		if err != nil {
 			return err
@@ -328,6 +358,9 @@ func (x userRoleRepo) AssignMany(ctx context.Context, subjectID string, roleIDs 
 		rows = append(rows, model.UserRole{SubjectID: subjectID, RoleID: id})
 	}
 	return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := LockRoles(tx, roleIDs, nil); err != nil {
+			return err
+		}
 		inserted, err := insertUserRoles(tx, rows)
 		if err != nil {
 			return err
@@ -347,6 +380,9 @@ func (x userRoleRepo) AssignRoleToSubjects(ctx context.Context, roleID uint64, s
 	}
 	seen := make(map[string]struct{}, len(subjectIDs))
 	return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := LockRoles(tx, []uint64{roleID}, nil); err != nil {
+			return err
+		}
 		for _, sid := range subjectIDs {
 			if _, dup := seen[sid]; dup {
 				continue
@@ -451,6 +487,13 @@ func (x rolePermissionRepo) SetPermissions(ctx context.Context, roleID uint64, p
 	// 角色级变更递增 epoch（P0-2）：一次原子失效全域，消除逐用户 fan-out 的部分成功。
 	return runWithDeadlockRetry(func() error {
 		return x.r.writer(ctx).Transaction(func(tx *gorm.DB) error {
+			var tenant *string
+			if t, ok := repository.TenantFromContext(ctx); ok && t != "" {
+				tenant = &t
+			}
+			if err := LockRoles(tx, []uint64{roleID}, tenant); err != nil {
+				return err
+			}
 			var currentIDs []uint64
 			if err := tx.Model(&model.RolePermission{}).
 				Where("role_id = ?", roleID).

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -136,8 +137,8 @@ type noopMarker interface{ IsNoop() bool }
 
 // isNoopCache 判断缓存实现是否等价于 NoopCache。
 func isNoopCache(c cache.PermissionCache) bool {
-	if _, ok := c.(noopMarker); ok {
-		return true
+	if marker, ok := c.(noopMarker); ok {
+		return marker.IsNoop()
 	}
 	switch c.(type) {
 	case cache.NoopCache, *cache.NoopCache:
@@ -361,7 +362,9 @@ func (s *AuthorizationService) loadOnce(ctx context.Context, ac AuthorizationCon
 	// select 处理，不会阻塞已断开的请求。
 	// 不同生成版本不能共享结果：撤权完成后的请求必须独立回源。
 	ch := s.sf.DoChan(subjectPermKey(scope, subject, refGen), func() (any, error) {
-		return s.aggregateAndCache(context.WithoutCancel(ctx), ac, refGen)
+		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return s.aggregateAndCache(shared, ac, refGen)
 	})
 	select {
 	case res := <-ch:
@@ -685,6 +688,9 @@ func scopeOf(ctx context.Context) string {
 // 调用时机：数据库事务提交成功之后（§6.2 不变性）。
 // 失败时管理接口应报错而非静默吞掉（§6.6）。
 func (s *AuthorizationService) SyncSubjectVersion(ctx context.Context, subjectID SubjectID) error {
+	if isNoopCache(s.cch) {
+		return nil
+	}
 	atomic.AddInt64(&s.inv.attempts, 1)
 	scope := scopeOf(ctx)
 	subject := subjectID.String()
@@ -695,13 +701,11 @@ func (s *AuthorizationService) SyncSubjectVersion(ctx context.Context, subjectID
 	version, err := s.counters.Get(ctx, dbSubjectVersionKey(scope, subject))
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, subjectVersionKey(scope, subject))
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, subjectVersionKey(scope, subject)))
 	}
 	if err := s.cch.SetIntMax(ctx, subjectVersionKey(scope, subject), version); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, subjectVersionKey(scope, subject))
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, subjectVersionKey(scope, subject)))
 	}
 	return nil
 }
@@ -720,17 +724,18 @@ func (s *AuthorizationService) SyncSubjectVersions(ctx context.Context, subjectI
 // SyncGlobalEpoch 同步全局（跨租户）epoch 副本。适用：权限表（全局定义）的
 // 状态变更与权限同步——单租户域 epoch 无法让其它租户的旧生成键失效。
 func (s *AuthorizationService) SyncGlobalEpoch(ctx context.Context) error {
+	if isNoopCache(s.cch) {
+		return nil
+	}
 	atomic.AddInt64(&s.inv.attempts, 1)
 	global, err := s.counters.Get(ctx, repository.GlobalEpochKey)
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, globalEpochKey())
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, globalEpochKey()))
 	}
 	if err := s.cch.SetIntMax(ctx, globalEpochKey(), global); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, globalEpochKey())
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, globalEpochKey()))
 	}
 	return nil
 }
@@ -739,6 +744,9 @@ func (s *AuthorizationService) SyncGlobalEpoch(ctx context.Context) error {
 // 适用：权限禁用等低频全局事件——一次性使该域全部旧生成键不可达，
 // 代价是全员冷启动一次（§6.3）。
 func (s *AuthorizationService) SyncEpoch(ctx context.Context) error {
+	if isNoopCache(s.cch) {
+		return nil
+	}
 	atomic.AddInt64(&s.inv.attempts, 1)
 	scope := scopeOf(ctx)
 	// 重建碰撞防护（§6.2，同 IncrSubjectVersion 的 DEL 兜底但影响面是全域）：
@@ -749,13 +757,11 @@ func (s *AuthorizationService) SyncEpoch(ctx context.Context) error {
 	epoch, err := s.counters.Get(ctx, dbEpochKey(scope))
 	if err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, epochKey(scope))
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, epochKey(scope)))
 	}
 	if err := s.cch.SetIntMax(ctx, epochKey(scope), epoch); err != nil {
 		atomic.AddInt64(&s.inv.failures, 1)
-		_ = s.cch.Delete(ctx, epochKey(scope))
-		return err
+		return errors.Join(err, s.cch.Delete(ctx, epochKey(scope)))
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package rbac
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -201,12 +202,13 @@ func (a *App) SyncPermissions(ctx context.Context) (registry.SyncResult, error) 
 		return result, fmt.Errorf("%w: %s; fix the database rows before syncing",
 			registry.ErrCodeConflict, strings.Join(result.Conflicts, "; "))
 	}
+	var syncErr error
 	if plan.Changed() {
 		if err := a.repos.Permissions.ApplySync(ctx, plan); err != nil {
 			return result, fmt.Errorf("rbac: sync apply: %w", err)
 		}
 		if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
-			return result, fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
+			syncErr = fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
 		}
 		operator := core.AuthorizationContext{}
 		if tenant, ok := core.TenantFromContext(ctx); ok {
@@ -219,10 +221,12 @@ func (a *App) SyncPermissions(ctx context.Context) (registry.SyncResult, error) 
 				"reactivated": strconv.Itoa(result.Reactivated),
 				"deprecated":  strconv.Itoa(result.Deprecated),
 			})); err != nil {
-			return result, fmt.Errorf("%w: %w", core.ErrAuditFailedAfterCommit, err)
+			return result, errors.Join(syncErr, fmt.Errorf("%w: %w", core.ErrAuditFailedAfterCommit, err))
 		}
+	} else if err := a.authorizer.SyncGlobalEpoch(ctx); err != nil {
+		syncErr = fmt.Errorf("%w: %w", core.ErrInvalidationFailedAfterCommit, err)
 	}
-	return result, nil
+	return result, syncErr
 }
 
 // ValidatePermissionCodes 启动期权限码交叉校验（§2.6）：将路由或集中声明的

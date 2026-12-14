@@ -135,7 +135,8 @@ func (s *PermissionServiceSuite) TestSetStatus_Disable_IncrementsEpoch() {
 }
 
 func (s *PermissionServiceSuite) TestSetStatus_Idempotent_NoEpochBump() {
-	// Arrange：状态未变化 → 无写库、无失效。
+	// Arrange：状态未变化，仍需重试同步已有权威版本。
+	s.cchSyncExpect("rbac:!global:epoch", "!global:epoch", int64(1))
 	enabled := model.Permission{ID: 100, Code: "order:export", Status: model.PermissionStatusEnabled}
 	s.perms.On("FindByCode", mock.Anything, "order:export").Return(&enabled, nil)
 

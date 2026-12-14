@@ -201,6 +201,9 @@ func (x roleRepo) DeleteWithAssociations(ctx context.Context, id uint64) error {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := gormrepo.LockRoles(tx, []uint64{id}, &t); err != nil {
+			return err
+		}
 		var used int64
 		if err := tx.Table("rbac_user_roles").
 			Where("role_id = ? AND tenant_id = ?", id, t).
@@ -278,47 +281,16 @@ func (x roleRepo) CountUsers(ctx context.Context, roleID uint64) (int64, error) 
 
 type userRoleRepo struct{ r *Repos }
 
-// roleTenantOf 校验角色归属域；不存在或跨域引用返回错误（§2.9 跨租户授权保护）。
-func (x userRoleRepo) roleTenantOf(db *gorm.DB, roleID uint64, expect string) error {
-	var row struct{ TenantID string }
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Table("rbac_roles").
-		Select("tenant_id").
-		Where("id = ?", roleID).
-		Limit(1).
-		Scan(&row).Error; err != nil {
-		return err
-	}
-	// Scan 零值无法区分"无匹配行"与"平台域角色（tenant_id=''）"：
-	// 必须无条件复核存在性，否则平台域上下文可以绑定不存在的角色，
-	// 留下悬空的 rbac_user_roles 行。
-	var exists int64
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Table("rbac_roles").
-		Where("id = ?", roleID).
-		Count(&exists).Error; err != nil {
-		return err
-	}
-	if exists == 0 {
-		return fmt.Errorf("%w: role id=%d", repository.ErrRecordNotFound, roleID)
-	}
-	if row.TenantID != expect {
-		return fmt.Errorf("rbac/modules/tenant: cross-tenant role reference rejected: role %d belongs to %q, scope is %q", roleID, row.TenantID, expect)
-	}
-	return nil
-}
-
 func (x userRoleRepo) Assign(ctx context.Context, subjectID string, roleID uint64) error {
 	db, t, err := x.r.writer(ctx)
 	if err != nil {
 		return err
 	}
-	if err := x.roleTenantOf(db, roleID, t); err != nil {
-		return err
-	}
-	// INSERT IGNORE：唯一键 (tenant_id, subject_id, role_id) 下的幂等分配；
-	// 实际新建时同事务递增该域主体版本（权威计数器，P0 修复）。
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := gormrepo.LockRoles(tx, []uint64{roleID}, &t); err != nil {
+			return err
+		}
+
 		res := tx.Exec(
 			"INSERT IGNORE INTO rbac_user_roles (tenant_id, subject_id, role_id, created_at) VALUES (?, ?, ?, ?)",
 			t, subjectID, roleID, nowUTC(),
@@ -342,17 +314,11 @@ func (x userRoleRepo) AssignMany(ctx context.Context, subjectID string, roleIDs 
 	if err != nil {
 		return err
 	}
-	seen := make(map[uint64]struct{}, len(roleIDs))
-	for _, id := range roleIDs {
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		if err := x.roleTenantOf(db, id, t); err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := gormrepo.LockRoles(tx, roleIDs, &t); err != nil {
 			return err
 		}
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
+
 		inserted := false
 		for _, id := range roleIDs {
 			res := tx.Exec(
@@ -383,10 +349,11 @@ func (x userRoleRepo) AssignRoleToSubjects(ctx context.Context, roleID uint64, s
 	if err != nil {
 		return err
 	}
-	if err := x.roleTenantOf(db, roleID, t); err != nil {
-		return err
-	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := gormrepo.LockRoles(tx, []uint64{roleID}, &t); err != nil {
+			return err
+		}
+
 		seen := make(map[string]struct{}, len(subjectIDs))
 		for _, sid := range subjectIDs {
 			if _, dup := seen[sid]; dup {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -71,14 +72,12 @@ func (s *GrantService) Grant(ctx context.Context, operator AuthorizationContext,
 	if err := s.deps.Grants.Grant(ctx, g, now); err != nil {
 		return err
 	}
-	if err := s.deps.invalidateSubject(ctx, SubjectID(subjectID)); err != nil {
-		return err
-	}
+	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
 	detail := map[string]string{"permission": permissionCode, "reason": reason}
 	if expiresAt != nil {
 		detail["expires_at"] = expiresAt.Format(time.RFC3339)
 	}
-	return s.deps.record(ctx, NewEvent(EventUserGranted, operator, subjectID, detail))
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserGranted, operator, subjectID, detail)))
 }
 
 // Revoke 撤销用户当前活跃的额外授权（保留记录，§2.5）。
@@ -92,7 +91,7 @@ func (s *GrantService) Revoke(ctx context.Context, operator AuthorizationContext
 	if err := validateSubject(subjectID); err != nil {
 		return err
 	}
-	perm, err := s.resolveEnabledPermission(ctx, permissionCode)
+	perm, err := s.persistedPermission(ctx, permissionCode)
 	if err != nil {
 		return err
 	}
@@ -102,14 +101,12 @@ func (s *GrantService) Revoke(ctx context.Context, operator AuthorizationContext
 		return err
 	}
 	if rows == 0 {
-		return fmt.Errorf("%w: subject=%s permission=%s", ErrGrantNotFound, subjectID, permissionCode)
+		return errors.Join(fmt.Errorf("%w: subject=%s permission=%s", ErrGrantNotFound, subjectID, permissionCode), s.deps.invalidateSubject(ctx, SubjectID(subjectID)))
 	}
-	if err := s.deps.invalidateSubject(ctx, SubjectID(subjectID)); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventGrantRevoked, operator, subjectID, map[string]string{
+	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventGrantRevoked, operator, subjectID, map[string]string{
 		"permission": permissionCode,
-	}))
+	})))
 }
 
 // FindActive 返回当前未撤销的授权记录（无论是否已到期）。
@@ -146,10 +143,7 @@ func (s *GrantService) resolveEnabledPermission(ctx context.Context, code string
 	if !s.deps.Registry.Has(code) {
 		return nil, fmt.Errorf("%w: %s is not registered", ErrPermissionNotFound, code)
 	}
-	perm, err := s.deps.Permissions.FindByCode(ctx, code)
-	if repository.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s is registered but missing from database (run SyncPermissions)", ErrPermissionNotFound, code)
-	}
+	perm, err := s.persistedPermission(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -157,4 +151,13 @@ func (s *GrantService) resolveEnabledPermission(ctx context.Context, code string
 		return nil, fmt.Errorf("%w: %s", ErrPermissionDisabled, code)
 	}
 	return perm, nil
+}
+
+// 回收以持久化记录为准，停用、废弃和从注册表移除不能阻止回收。
+func (s *GrantService) persistedPermission(ctx context.Context, code string) (*model.Permission, error) {
+	p, err := s.deps.Permissions.FindByCode(ctx, code)
+	if repository.IsNotFound(err) || (err == nil && p.Code != code) {
+		return nil, fmt.Errorf("%w: %s", ErrPermissionNotFound, code)
+	}
+	return p, err
 }

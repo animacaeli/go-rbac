@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -80,13 +81,11 @@ func (s *UserRoleService) Assign(ctx context.Context, operator AuthorizationCont
 	if err := s.deps.UserRoles.Assign(ctx, subjectID, roleID); err != nil {
 		return s.deps.mapWriteError(err, roleID)
 	}
-	if err := s.deps.invalidateSubject(ctx, SubjectID(subjectID)); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, subjectID, map[string]string{
+	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, subjectID, map[string]string{
 		"role_id": strconv.FormatUint(roleID, 10),
 		"role":    role.Code,
-	}))
+	})))
 }
 
 // AssignBatch 为一个用户批量分配多个角色：逐个校验内置保护，
@@ -147,13 +146,11 @@ func (s *UserRoleService) AssignBatch(ctx context.Context, operator Authorizatio
 	if err := s.deps.UserRoles.AssignMany(ctx, subjectID, roleIDs); err != nil {
 		return err
 	}
-	if err := s.deps.invalidateSubject(ctx, SubjectID(subjectID)); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, subjectID, map[string]string{
+	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, subjectID, map[string]string{
 		"role_ids": strings.Join(uint64s(roleIDs), ","),
 		"roles":    strings.Join(roleCodes, ","),
-	}))
+	})))
 }
 
 // AssignRoleToSubjects 将一个角色批量分配给多个用户。
@@ -196,14 +193,12 @@ func (s *UserRoleService) AssignRoleToSubjects(ctx context.Context, operator Aut
 	if err := s.deps.UserRoles.AssignRoleToSubjects(ctx, roleID, subjectIDs); err != nil {
 		return s.deps.mapWriteError(err, roleID)
 	}
-	if err := s.deps.invalidateSubjects(ctx, subjectIDs); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, role.Code, map[string]string{
+	syncErr := s.deps.invalidateSubjects(ctx, subjectIDs)
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserRoleAssigned, operator, role.Code, map[string]string{
 		"role_id":       strconv.FormatUint(roleID, 10),
 		"subject_ids":   strings.Join(subjectIDs, ","),
 		"subject_count": strconv.Itoa(len(subjectIDs)),
-	}))
+	})))
 }
 
 // Revoke 回收用户角色（幂等：未分配时无操作）。
@@ -231,12 +226,10 @@ func (s *UserRoleService) Revoke(ctx context.Context, operator AuthorizationCont
 	if err := s.deps.UserRoles.Revoke(ctx, subjectID, roleID); err != nil {
 		return err
 	}
-	if err := s.deps.invalidateSubject(ctx, SubjectID(subjectID)); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventUserRoleRevoked, operator, subjectID, map[string]string{
+	syncErr := s.deps.invalidateSubject(ctx, SubjectID(subjectID))
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventUserRoleRevoked, operator, subjectID, map[string]string{
 		"role_id": strconv.FormatUint(roleID, 10),
-	}))
+	})))
 }
 
 // ListRoles 返回用户当前持有的角色（含禁用角色，调用方按需过滤）。

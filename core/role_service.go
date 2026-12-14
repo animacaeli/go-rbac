@@ -264,19 +264,17 @@ func (s *RoleService) SetStatus(ctx context.Context, operator AuthorizationConte
 		return fmt.Errorf("rbac: invalid role status %d", status)
 	}
 	if role.Status == status {
-		return nil // 幂等：状态未变化
+		return s.deps.invalidateEpoch(ctx) // 幂等重试也应修复副本
 	}
 	if err := s.deps.Roles.SetStatus(ctx, id, status); err != nil {
 		return s.deps.mapRoleWriteError(err, id)
 	}
-	if err := s.deps.invalidateEpoch(ctx); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventRoleStatusChanged, operator, role.Code, map[string]string{
+	syncErr := s.deps.invalidateEpoch(ctx)
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventRoleStatusChanged, operator, role.Code, map[string]string{
 		"role_id": strconv.FormatUint(id, 10),
 		"from":    strconv.FormatUint(uint64(role.Status), 10),
 		"to":      strconv.FormatUint(uint64(status), 10),
-	}))
+	})))
 }
 
 // Delete 删除角色：内置角色受保护；正在被分配给用户的角色拒绝删除（§2.4）。
@@ -304,9 +302,9 @@ func (s *RoleService) Delete(ctx context.Context, operator AuthorizationContext,
 	if err := s.deps.Roles.DeleteWithAssociations(ctx, id); err != nil {
 		return s.deps.mapRoleWriteError(err, id)
 	}
-	return s.deps.record(ctx, NewEvent(EventRoleDeleted, operator, role.Code, map[string]string{
+	return errors.Join(s.deps.invalidateEpoch(ctx), s.deps.record(ctx, NewEvent(EventRoleDeleted, operator, role.Code, map[string]string{
 		"role_id": strconv.FormatUint(id, 10),
-	}))
+	})))
 }
 
 // SetPermissions 将角色权限集合整体替换为给定权限码集合（差量事务）。
@@ -344,17 +342,15 @@ func (s *RoleService) SetPermissions(ctx context.Context, operator Authorization
 	}
 
 	if err := s.deps.RolePermissions.SetPermissions(ctx, roleID, permIDs); err != nil {
-		return err
+		return s.deps.mapRoleWriteError(err, roleID)
 	}
 	// 角色级失效走 epoch（P0-2）：权威值已同事务递增，此处同步 Redis 副本。
-	if err := s.deps.invalidateEpoch(ctx); err != nil {
-		return err
-	}
-	return s.deps.record(ctx, NewEvent(EventRolePermissionsChanged, operator, role.Code, map[string]string{
+	syncErr := s.deps.invalidateEpoch(ctx)
+	return errors.Join(syncErr, s.deps.record(ctx, NewEvent(EventRolePermissionsChanged, operator, role.Code, map[string]string{
 		"role_id":    strconv.FormatUint(roleID, 10),
 		"codes":      strings.Join(permissionCodes, ","),
 		"code_count": strconv.Itoa(len(permissionCodes)),
-	}))
+	})))
 }
 
 // PermissionsOfRole 返回角色当前关联的权限（展示用，含禁用/废弃状态）。

@@ -25,7 +25,7 @@ type benchEnv struct {
 	rdb *redis.Client
 }
 
-func setupBench(b *testing.B) *benchEnv {
+func setupBench(b *testing.B, count int) *benchEnv {
 	dsn := os.Getenv("RBAC_TEST_MYSQL_DSN")
 	if dsn == "" {
 		b.Skip("RBAC_TEST_MYSQL_DSN not set")
@@ -46,7 +46,7 @@ func setupBench(b *testing.B) *benchEnv {
 
 	// 500 权限规模（§9.4 权限同步基线）。
 	reg := registry.NewRegistry()
-	for m := 0; m < 5; m++ {
+	for m := 0; m < count/100; m++ {
 		for i := 0; i < 100; i++ {
 			_ = reg.Register(registry.New(
 				fmt.Sprintf("mod%d:action_%03d", m, i),
@@ -87,7 +87,10 @@ func setupBench(b *testing.B) *benchEnv {
 
 // §9.4：冷路径权限聚合（1k 权限规模）P99 < 50ms。
 func BenchmarkColdAggregate_1kPermissions(b *testing.B) {
-	env := setupBench(b)
+	env := setupBench(b, 1000)
+	if env.rdb == nil {
+		b.Skip("RBAC_TEST_REDIS_ADDR not set")
+	}
 	ctx := context.Background()
 	admin := core.AuthorizationContext{SubjectID: "bench-admin"}
 
@@ -96,8 +99,7 @@ func BenchmarkColdAggregate_1kPermissions(b *testing.B) {
 		b.Fatal(err)
 	}
 	perms := env.app.Registry().Codes()
-	// 取 1000 条业务权限（500 注册 + 内置）不足则以角色多份叠加：
-	// 实际以注册中心全量权限集合挂载到角色。
+	// 使用 1000 个不同权限。
 	if len(perms) > 1000 {
 		perms = perms[:1000]
 	}
@@ -130,7 +132,7 @@ func BenchmarkColdAggregate_1kPermissions(b *testing.B) {
 
 // §9.4：角色权限变更批量失效（1k 用户）< 100ms（需真实 Redis）。
 func BenchmarkBatchInvalidation_1kSubjects(b *testing.B) {
-	env := setupBench(b)
+	env := setupBench(b, 500)
 	if env.rdb == nil {
 		b.Skip("RBAC_TEST_REDIS_ADDR not set")
 	}
@@ -156,7 +158,11 @@ func BenchmarkBatchInvalidation_1kSubjects(b *testing.B) {
 	latencies := make([]time.Duration, 0, b.N)
 	for i := 0; i < b.N; i++ {
 		start := time.Now()
-		if err := env.app.Roles().SetPermissions(ctx, admin, role.ID, []string{"mod0:action_000", "mod0:action_001"}); err != nil {
+		codes := []string{"mod0:action_000"}
+		if i%2 == 0 {
+			codes = append(codes, "mod0:action_001")
+		}
+		if err := env.app.Roles().SetPermissions(ctx, admin, role.ID, codes); err != nil {
 			b.Fatal(err)
 		}
 		latencies = append(latencies, time.Since(start))
@@ -167,7 +173,7 @@ func BenchmarkBatchInvalidation_1kSubjects(b *testing.B) {
 
 // §9.4：权限同步（500 权限幂等重跑）< 2s。
 func BenchmarkSyncPermissions_500Idempotent(b *testing.B) {
-	env := setupBench(b)
+	env := setupBench(b, 500)
 	ctx := context.Background()
 
 	b.ResetTimer()
